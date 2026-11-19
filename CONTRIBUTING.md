@@ -249,7 +249,23 @@ Do not raise the top-level `minMaestroVersion` for launch support. Older version
 node scripts/validate-manifest.mjs
 ```
 
-It checks required fields, that every listed document exists, that `Agent-Prompt.md` matches the manifest `prompt`, every `launch` block, and that no document hardcodes the macOS `maestro-cli` path. It needs only Node, with no install step.
+It needs only Node, with no install step. A pull request runs it automatically (`.github/workflows/validate.yml`). It checks:
+
+- Required fields are present and every `id` is unique.
+- Every `documents[].filename` is given without `.md` and resolves to `<path>/<filename>.md`.
+- Every `assets[]` entry exists in `<path>/assets/`, and every file in `<path>/assets/` is listed in `assets[]`.
+- `interaction`, if present, is `form` or `guided`.
+- `scope`, if present, is `machine` or `repo`.
+- `report`, if present, resolves to `<path>/<report>.md`. A report that is not one of the playbook's documents is a warning.
+- Every `parameters[]` entry has a name that matches `^[A-Z][A-Z0-9_]{1,63}$` and a type of `string`, `url`, `number`, or `multi-enum`. A `multi-enum` needs a non-empty `options` list. A `number` `min` and `max` must be numbers, with `min` not above `max`. A parameter must not carry `default` or `help`, because the prompt's CONFIGURE form owns them.
+- Every parameter name appears as `[NAME]` in at least one document or the prompt.
+- Every `[NAME]` placeholder in the documents has a `**NAME:**` line in the prompt. Fenced code blocks and inline code are skipped, so sample output such as `[XX]` or `[EXECUTED]` does not count.
+- A name in both `parameters[]` and `launch.inputs` has compatible types (`string` with `text`, `textarea`, `path`, `select`, or `boolean`; `url` with `url`; `number` with `number`; `multi-enum` with `multiselect`).
+- `Agent-Prompt.md` matches the manifest `prompt`.
+- Every `launch` block is valid.
+- No document hardcodes the macOS `maestro-cli` path.
+
+Errors exit non-zero. Warnings print but do not fail the run.
 
 ### Document Array
 
