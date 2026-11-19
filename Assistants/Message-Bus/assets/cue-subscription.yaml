@@ -3,6 +3,8 @@
 # This is a SHAPE, not a drop-in file. The playbook substitutes every
 # <PLACEHOLDER> from BUS_INSTALL_PLAN.md and appends the result to the
 # subscription list in .maestro/cue.yaml — it does not overwrite that file.
+# The item belongs under the file's top-level `subscriptions:` key, indented
+# two spaces; Maestro ignores a list item that is not under that key.
 #
 # The design in one line: a cheap deterministic gate runs on a timer and almost
 # always exits; the expensive agent is only reachable through a hit.
