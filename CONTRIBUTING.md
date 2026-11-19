@@ -119,6 +119,7 @@ Use these Maestro-substituted variables:
 | `{{LOOP_NUMBER}}` | Current loop iteration (1, 2, 3...) |
 | `{{DATE}}` | Today's date (YYYY-MM-DD) |
 | `{{CWD}}` | Current working directory |
+| `{{GIT_BRANCH}}` | Current git branch |
 
 ## Adding to manifest.json
 
@@ -169,7 +170,11 @@ Add your playbook entry to the `playbooks` array in `manifest.json`:
 | `loopEnabled` | Yes | `true` if playbook loops, `false` otherwise |
 | `maxLoops` | No | Loop limit (`null` for unlimited) |
 | `prompt` | Yes | Custom prompt string, or `null` for Maestro default |
-| `assets` | If `assets/` exists | Every file name in the playbook's `assets/` folder. Maestro copies only the files listed here. |
+| `interaction` | No | `form` or `guided`. `form`: the user fills in the parameters, then the chain runs. `guided`: an installer that detects, plans, installs, and verifies step by step. See [Interaction and Scope](#interaction-and-scope). |
+| `scope` | No | `machine` or `repo`. `machine`: the run changes the user's computer (files outside the project, Cue subscriptions, schedulers). `repo`: the run works inside the agent's project. |
+| `report` | No | A document filename without `.md` (for example `REPORT`). Maestro shows it when the run ends. See [Report Document](#report-document). |
+| `parameters` | No | Typed overlay on the prompt's configuration lines: `[{ name, type, required, options, pattern, min, max }]`. See [Parameters](#parameters). |
+| `assets` | If `assets/` exists | Every file name in the playbook's `assets/` folder. Maestro copies only the files listed here. Example: `["cue-subscription.yaml", "maestro_message_scanner.py"]`. |
 | `launch` | No | One-click launch support: the questions Maestro asks before a run, preconditions, and the outro shown when the run ends. See [Launch Support](#launch-support). Maestro versions without the launch flow ignore it, so Download keeps working everywhere. |
 
 ### When to set `minMaestroVersion`
@@ -243,13 +248,116 @@ How answers are written into the prompt: a multiselect is joined with commas, a 
 
 Do not raise the top-level `minMaestroVersion` for launch support. Older versions ignore `launch` and keep offering Download.
 
+### Interaction and Scope
+
+Two fields tell the Exchange what kind of playbook this is.
+
+- **`interaction`**: `form` for a playbook where the user fills in the parameters and the chain then runs (the loop playbooks). `guided` for an installer that walks through detect, plan, install, and verify, and stops to ask when a step needs the user.
+- **`scope`**: `repo` when the run works inside the agent's project. `machine` when the run changes the user's computer outside the project: files in the home folder, Cue subscriptions, schedulers, apps.
+
+A form playbook that works on a repository (from `development-security`):
+
+```json
+"interaction": "form",
+"scope": "repo"
+```
+
+A guided installer that changes the machine and ends with a report (from `assistants-message-bus`):
+
+```json
+"interaction": "guided",
+"scope": "machine",
+"report": "REPORT"
+```
+
+### Assets Field
+
+List every file in the playbook's `assets/` folder, by file name, with no folder prefix (from `assistants-message-bus`):
+
+```json
+"assets": ["Maestro-Message-Channel.md", "cue-subscription.yaml", "maestro_message_scanner.py"]
+```
+
+See [Assets Folder](#assets-folder) for when to bundle files.
+
+### Parameters
+
+`parameters` is a typed overlay on the prompt's configuration lines. Each entry names a `**NAME:** `value`` line in the prompt and tells Maestro how to check the answer. The prompt stays the source of the value; the overlay adds only the type and its limits.
+
+A form playbook with two comma-separated vocabularies (from `development-security`):
+
+```json
+"parameters": [
+  { "name": "AUTO_FIX_SEVERITY", "type": "multi-enum", "options": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"] },
+  { "name": "AUTO_FIX_REMEDIABILITY", "type": "multi-enum", "options": ["EASY", "MEDIUM", "HARD", "VERY HARD"] }
+]
+```
+
+A guided installer with required values (from `assistants-message-bus`):
+
+```json
+"parameters": [
+  { "name": "TRIGGER_MARKER", "type": "string", "required": true, "pattern": "[\\x21-\\x7E]+" },
+  { "name": "ARM_ON_INSTALL", "type": "string", "required": true, "pattern": "manual|auto" },
+  { "name": "POLL_MINUTES", "type": "number", "required": true, "min": 1 }
+]
+```
+
+**Types.** Pick the narrowest type that fits the value.
+
+| Type | Use it for | Keys that apply |
+|------|-----------|-----------------|
+| `string` | The default. Any free-text value. Add a `pattern` when only some values are valid (for example `manual\|auto`). | `required`, `pattern` |
+| `url` | A link the run must reach, such as `PR_URL`. Usually `required: true`, with a `pattern` that accepts only the expected site and shape. | `required`, `pattern` |
+| `number` | A numeric value: a threshold, a count, a percentage. Set `min` and `max` when the value has bounds (`COVERAGE_TARGET` uses `1` to `100`). | `required`, `min`, `max` |
+| `multi-enum` | A comma-separated list drawn from a fixed vocabulary. Copy `options` from the valid-values comment under the line in the prompt, so the two stay the same. | `required`, `options` |
+
+A `url` parameter, from `development-code-review`:
+
+```json
+{ "name": "PR_URL", "type": "url", "required": true, "pattern": "^https://github\\.com/[^/]+/[^/]+/pull/\\d+/?$" }
+```
+
+**Allowed keys.** An entry may carry only `name`, `type`, `required`, `options`, `pattern`, `min`, and `max`. Maestro keeps these keys and drops all others when it reads the overlay.
+
+**No `default` or `help` in `parameters[]`.** The prose CONFIGURE form in the prompt owns both. The help text is the `<!-- CONFIGURE: ... -->` comment, and the default is the value in the backticks of the line that follows it:
+
+```markdown
+<!-- CONFIGURE: Comma-separated severity levels eligible for auto-fix. -->
+**AUTO_FIX_SEVERITY:** `CRITICAL,HIGH`
+```
+
+A placeholder value such as `<UNSET - describe the market in three to six words>` means the parameter is required and has no default. If you list it in `parameters`, set `required: true`. The validator rejects a parameter that carries `default` or `help`.
+
+### Report Document
+
+A guided installer with `scope: "machine"` ends with a report document. The report tells the user what was installed, how to use it, and what to do next.
+
+1. Write the report as `REPORT.md` in the playbook folder.
+2. List it last in `documents`, with `resetOnCompletion: false`.
+3. Set `"report": "REPORT"` in the manifest entry.
+
+```json
+"documents": [
+  { "filename": "1_DETECT", "resetOnCompletion": false },
+  { "filename": "2_PLAN", "resetOnCompletion": false },
+  { "filename": "3_INSTALL", "resetOnCompletion": false },
+  { "filename": "4_VERIFY", "resetOnCompletion": false },
+  { "filename": "5_SUMMARY", "resetOnCompletion": false },
+  { "filename": "REPORT", "resetOnCompletion": false }
+],
+"report": "REPORT"
+```
+
+The report has no tasks. It tells the agent which run records to read (the install log, the verify results) and what the narrative must cover: the status first, what was installed and where, how to use it, and the next steps. It reports from the records, not from what the documents intended. Use `Assistants/Message-Bus/REPORT.md` as the model.
+
 ### Validate Before You Open a PR
 
 ```bash
 node scripts/validate-manifest.mjs
 ```
 
-It needs only Node, with no install step. A pull request runs it automatically (`.github/workflows/validate.yml`). It checks:
+Running the validator is required before you open a pull request. It is not optional. It needs only Node, with no install step. A pull request runs it automatically (`.github/workflows/validate.yml`). It checks:
 
 - Required fields are present and every `id` is unique.
 - Every `documents[].filename` is given without `.md` and resolves to `<path>/<filename>.md`.

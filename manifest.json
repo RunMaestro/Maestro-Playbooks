@@ -161,7 +161,7 @@
       "author": "Jeff Scott Ward",
       "authorLink": "https://github.com/jeffscottward",
       "tags": ["pull-request", "github", "coderabbit", "greptile", "review-bots", "thread-cleanup"],
-      "lastUpdated": "2026-05-10",
+      "lastUpdated": "2026-11-19",
       "path": "Development/PR-Bot-Cleanup",
       "documents": [
         { "filename": "1_ANALYZE", "resetOnCompletion": false },
@@ -231,7 +231,7 @@
       "author": "Pedram Amini",
       "authorLink": "https://www.pedramamini.com",
       "tags": ["security", "audit", "owasp", "vulnerabilities", "dependencies"],
-      "lastUpdated": "2025-12-26",
+      "lastUpdated": "2026-11-19",
       "path": "Development/Security",
       "documents": [
         { "filename": "1_ANALYZE", "resetOnCompletion": false },
@@ -306,7 +306,7 @@
       "author": "Pedram Amini",
       "authorLink": "https://www.pedramamini.com",
       "tags": ["performance", "optimization", "bottlenecks", "efficiency"],
-      "lastUpdated": "2026-05-10",
+      "lastUpdated": "2026-11-19",
       "path": "Development/Performance",
       "documents": [
         { "filename": "1_ANALYZE", "resetOnCompletion": false },
@@ -376,7 +376,7 @@
       "author": "Pedram Amini",
       "authorLink": "https://www.pedramamini.com",
       "tags": ["refactoring", "code-quality", "duplication", "complexity", "maintainability"],
-      "lastUpdated": "2026-05-10",
+      "lastUpdated": "2026-11-19",
       "path": "Development/Refactor",
       "documents": [
         { "filename": "1_ANALYZE", "resetOnCompletion": false },
@@ -491,7 +491,7 @@
       "author": "Pedram Amini",
       "authorLink": "https://www.pedramamini.com",
       "tags": ["documentation", "coverage", "jsdoc", "comments", "api-docs"],
-      "lastUpdated": "2025-12-26",
+      "lastUpdated": "2026-11-19",
       "path": "Development/Documentation",
       "documents": [
         { "filename": "1_ANALYZE", "resetOnCompletion": false },
@@ -580,7 +580,7 @@
       "author": "Pedram Amini",
       "authorLink": "https://www.pedramamini.com",
       "tags": ["testing", "coverage", "unit-tests", "integration-tests", "quality"],
-      "lastUpdated": "2026-05-10",
+      "lastUpdated": "2026-11-19",
       "path": "Development/Testing",
       "documents": [
         { "filename": "1_ANALYZE", "resetOnCompletion": false },
@@ -666,7 +666,7 @@
       "author": "Pedram Amini",
       "authorLink": "https://www.pedramamini.com",
       "tags": ["readme", "documentation", "accuracy", "features", "usage"],
-      "lastUpdated": "2026-05-10",
+      "lastUpdated": "2026-11-19",
       "path": "Development/Usage",
       "documents": [
         { "filename": "1_ANALYZE", "resetOnCompletion": false },
@@ -748,7 +748,7 @@
       "author": "Pedram Amini",
       "authorLink": "https://www.pedramamini.com",
       "tags": ["market-research", "knowledge-vault", "obsidian", "competitive-intelligence", "web-research", "structured-data"],
-      "lastUpdated": "2026-09-16",
+      "lastUpdated": "2026-11-19",
       "path": "Research/Market",
       "documents": [
         {
@@ -904,7 +904,7 @@
       "author": "Kayvan Sylvan",
       "authorLink": "https://www.sylvan.com",
       "tags": ["mobile", "responsive", "react", "nextjs", "tailwind", "performance", "accessibility", "touch-targets", "hamburger-menu"],
-      "lastUpdated": "2026-05-10",
+      "lastUpdated": "2026-11-19",
       "path": "Development/Mobile-Polish",
       "documents": [
         { "filename": "1_ANALYZE", "resetOnCompletion": false },
@@ -999,7 +999,7 @@
       "author": "Kayvan Sylvan",
       "authorLink": "https://www.sylvan.com",
       "tags": ["code-review", "pull-request", "security", "testing", "best-practices"],
-      "lastUpdated": "2026-11-10",
+      "lastUpdated": "2026-11-19",
       "path": "Development/Code-Review",
       "documents": [
         { "filename": "1_ANALYZE_CHANGES", "resetOnCompletion": false },
@@ -1072,7 +1072,7 @@
         "decision-making",
         "weighted-scoring"
       ],
-      "lastUpdated": "2026-05-10",
+      "lastUpdated": "2026-11-19",
       "path": "Development/Best-PR",
       "documents": [
         { "filename": "1_ESTABLISH_CONTEXT", "resetOnCompletion": false },
@@ -1222,7 +1222,7 @@
       "author": "Pedram Amini",
       "authorLink": "https://www.pedramamini.com",
       "tags": ["research", "synthesis", "transcripts", "parallel-agents", "knowledge-vault", "obsidian", "due-diligence", "literature-review"],
-      "lastUpdated": "2026-09-16",
+      "lastUpdated": "2026-11-19",
       "path": "Research/Corpus",
       "documents": [
         { "filename": "0_CONFIGURE", "resetOnCompletion": false },
