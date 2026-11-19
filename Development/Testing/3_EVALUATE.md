@@ -9,7 +9,7 @@
 
 ## Objective
 
-Evaluate each test gap from the discovery phase and assign importance and testability ratings. This prioritization ensures we write the most valuable tests first and reach [COVERAGE_TARGET] coverage efficiently.
+Evaluate each test gap from the discovery phase and assign importance and testability ratings. This prioritization ensures we write the most valuable tests first and reach [COVERAGE_TARGET]% coverage efficiently.
 
 ## Instructions
 
@@ -74,7 +74,7 @@ Create/update `{{AUTORUN_FOLDER}}/LOOP_{{LOOP_NUMBER}}_PLAN.md` with:
 - **Won't Do:** [count]
 
 ## Current Coverage: [XX.X%]
-## Target Coverage: [COVERAGE_TARGET]
+## Target Coverage: [COVERAGE_TARGET]%
 ## Estimated Post-Loop Coverage: [XX.X%]
 
 ---
@@ -148,7 +148,7 @@ Tests that share setup or mocking infrastructure:
 - **Group related tests**: Tests sharing mocks can be implemented together
 - **Balance risk and reward**: CRITICAL importance trumps easy testability
 - **Be realistic about VERY HARD**: Some code needs refactoring before testing
-- **Track estimates**: We need to know when we'll hit [COVERAGE_TARGET]
+- **Track estimates**: We need to know when we'll hit [COVERAGE_TARGET]%
 
 ## How to Know You're Done
 

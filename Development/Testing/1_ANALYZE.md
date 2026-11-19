@@ -50,7 +50,7 @@ Create/update `{{AUTORUN_FOLDER}}/LOOP_{{LOOP_NUMBER}}_COVERAGE_REPORT.md` with:
 
 ## Summary
 - **Overall Line Coverage:** [XX.X%]
-- **Target:** [COVERAGE_TARGET]
+- **Target:** [COVERAGE_TARGET]%
 - **Gap to Target:** [XX.X%]
 - **Test Framework:** [name and version]
 - **Coverage Command Used:** [the command that was run]
