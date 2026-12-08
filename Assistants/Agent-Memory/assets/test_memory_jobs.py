@@ -811,6 +811,129 @@ def test_drift_check_off_and_unconfigured_never_fetch():
         assert rc == 0 and seen == [] and "drift check skipped (no lint.spec_gist set)" in out
 
 
+# ---------- spec 2026-12-08: source health (journal glob, budget, redaction share, empty timeline) ----------
+
+def lint_out(cfg_extra: dict | None = None) -> str:
+    """memory_lint.main() --no-write in the current vault (after vault() and any promote runs); its stdout."""
+    import contextlib
+    import io
+    ms = importlib.import_module("memstore")
+    cfg = json.loads(ms.CONFIG.read_text())
+    cfg.setdefault("lint", {"enabled": True})
+    cfg.update(cfg_extra or {})
+    ms.CONFIG.write_text(json.dumps(cfg))
+    import memory_lint
+    ml = importlib.reload(memory_lint)
+    ml.FETCH = lambda gid: readme("2026-11-11.1")
+    buf = io.StringIO()
+    sys.argv = ["memory_lint.py", "--no-write"]
+    with contextlib.redirect_stdout(buf):
+        assert ml.main() == 0                    # warnings never change the exit code
+    return buf.getvalue()
+
+
+def test_custom_glob_names_the_day_file_it_skips_and_a_list_reads_it_first():
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        ms, mp, _, calls = vault(t, {"journal_glob": "Journal/{date}-*.md"})
+        jd = ms.AGENT / "Journal"
+        (jd / f"{DAY}-0900-heartbeat.md").write_text("- heartbeat ok, nothing changed today.\n")
+        assert [p.name for p in mp.journal_files(DAY)] == [f"{DAY}-0900-heartbeat.md"]
+        assert mp.main(["--date", DAY, "--dry-run"]) == 0
+        log = (ms.PROMOTIONS / f"{DAY}.md").read_text()
+        assert f"{DAY}.md` exists but no `promote.journal_glob` pattern matches it" in log
+        ms, mp, _, calls = vault(Path(tempfile.mkdtemp(dir=t)), {"journal_glob": ["Journal/{date}.md",
+                                                                                   "Journal/{date}-*.md"]})
+        (ms.AGENT / "Journal" / f"{DAY}-0900-heartbeat.md").write_text("- heartbeat ok.\n")
+        assert [p.name for p in mp.journal_files(DAY)] == [f"{DAY}.md", f"{DAY}-0900-heartbeat.md"]
+        assert mp.main(["--date", DAY, "--dry-run"]) == 0
+        log = (ms.PROMOTIONS / f"{DAY}.md").read_text()
+        assert "no `promote.journal_glob` pattern matches" not in log
+        assert "linter" in calls[0] and calls[0].index("linter") < calls[0].index("heartbeat ok")
+
+
+def test_truncation_reports_per_file_sizes_and_the_files_it_dropped():
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        ms, mp, _, calls = vault(t, {"journal_glob": "Journal/{date}*.md", "max_source_chars": 700})
+        jd = ms.AGENT / "Journal"
+        for i in range(8):                       # name order puts 96-a-day heartbeat files before the day file
+            (jd / f"{DAY}-{i:02d}00-heartbeat.md").write_text(f"- heartbeat {i}: " + "all quiet. " * 12 + "\n")
+        assert mp.main(["--date", DAY, "--dry-run"]) == 0
+        log = (ms.PROMOTIONS / f"{DAY}.md").read_text()
+        names = [p.name for p in mp.journal_files(DAY)]
+        assert names[-1] == f"{DAY}.md"
+        seen = [n for n in names if f"### file: {n}\n" in calls[0]]
+        dropped = [n for n in names if f"### file: {n}" not in calls[0]]
+        assert dropped and f"{DAY}.md" in dropped and seen               # the real day lost to heartbeats
+        assert f"- truncated: {len(dropped)} files dropped" in log, log
+        assert f"`{DAY}.md` {len(JOURNAL.strip()):,}" in log                # per-file size
+        assert "journal only on a change or a failure" in log
+        assert "WARN source budget" in lint_out()
+
+
+def test_high_off_limits_share_warns_in_the_log_and_in_lint():
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        ms, mp, _, calls = vault(t, {"off_limits": r"\bclient\b"})
+        day = ms.AGENT / "Journal" / f"{DAY}.md"
+        day.write_text(JOURNAL + "".join(f"- Sent the client report number {i}.\n" for i in range(30)))
+        assert mp.main(["--date", DAY, "--dry-run"]) == 0
+        log = (ms.PROMOTIONS / f"{DAY}.md").read_text()
+        assert "30 off-limits, 0 secret line(s) (off-limits:" in log
+        assert "`promote.off_limits` redacted" in log and "personal-data phrases" in log
+        assert "WARN off_limits: 2026-11-09 redacted 30 of" in lint_out()
+        night = json.loads((ms.STATE / "promote_nights.json").read_text())[DAY]
+        assert night["off_limits"] == 30 and night["lines"] >= 30
+
+
+def test_low_off_limits_share_does_not_warn():
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        ms, mp, _, calls = vault(t, {"off_limits": r"\bclient\b"})
+        day = ms.AGENT / "Journal" / f"{DAY}.md"
+        day.write_text(JOURNAL + "- one client line.\n" + "".join(f"- Shipped fix {i}.\n" for i in range(30)))
+        assert mp.main(["--date", DAY, "--dry-run"]) == 0
+        assert "[!WARNING]" not in (ms.PROMOTIONS / f"{DAY}.md").read_text()
+        assert "WARN off_limits" not in lint_out()
+
+
+EMPTY_TIMELINE_STUB = """import json
+print(json.dumps({"events": []}))
+"""
+
+
+def test_lint_warns_after_three_nights_of_an_empty_timeline():
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        cli = stub_exe(t, "fake-maestro-cli", EMPTY_TIMELINE_STUB)
+        ms, mp, _, calls = vault(t, {"sources": ["journal", "timeline"], "maestro_cli": str(cli)})
+        os.environ.pop("MAESTRO_CLI", None)
+        days = ["2026-11-07", "2026-11-08", DAY]
+        for d in days[:2]:
+            (ms.AGENT / "Journal" / f"{d}.md").write_text(JOURNAL)
+            assert mp.main(["--date", d, "--dry-run"]) == 0
+        assert "WARN timeline source" not in lint_out()                 # two nights are not enough
+        assert mp.main(["--date", DAY, "--dry-run"]) == 0
+        out = lint_out()
+        assert f"WARN timeline source: 0 chars on each of the last 3 nights (2026-11-07 to {DAY})" in out
+        assert "Agent reached over SSH" in out
+        assert "WARN timeline source" not in lint_out({"lint": {"enabled": True, "timeline_empty_nights": 4}})
+
+
+def test_lint_warns_when_the_spec_copy_lacks_the_changelog():
+    with tempfile.TemporaryDirectory() as t:
+        ms, mp, _, calls = vault(Path(t))
+        spec = ms.MEMDIR / "Spec"
+        assert "WARN spec copy" not in lint_out()                       # a hand-built install has no spec copy
+        spec.mkdir()
+        for f in ("ARCHITECTURE.md", "SPEC-README.md"):                 # an older install: no CHANGELOG.md
+            (spec / f).write_text("x\n")
+        assert "WARN spec copy: " in lint_out() and "lacks CHANGELOG.md" in lint_out()
+        (spec / "CHANGELOG.md").write_text("x\n")
+        assert "WARN spec copy" not in lint_out()
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in list(globals().items()):

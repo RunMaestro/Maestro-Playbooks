@@ -40,8 +40,12 @@ ASSETS = Path(__file__).resolve().parent
 TOOLS_FILES = ["memstore.py", "memory_promote.py", "memory_lint.py", "memory_smoke.py", "protected_files.py",
                "run_guarded.py", "memory_index_check.py", "claude_md_audit.py", "link_store.py", "memory.py",
                "cc_sessions.py", "test_memory.py", "test_memory_jobs.py", "qmd-update.sh", "install_memory.py"]
-SPEC_FILES = ["ARCHITECTURE.md", "CHANGELOG.md", "SESSION-FORMAT.md", "harness-memory-format.md",
-              "memory-record.schema.json"]
+# 2026-12-08: the full spec set, copied into Memory/Spec on every apply (fresh and update), so an install made
+# before a file existed (for example CHANGELOG.md, which the upgrade steps point at) gains it on its next update.
+SPEC_FILES = ["ARCHITECTURE.md", "CHANGELOG.md", "SPEC-README.md", "SESSION-FORMAT.md", "harness-memory-format.md",
+              "CLAUDE.md.fragment.md", "rules-example.md", "memory-record.schema.json", "config.example.json",
+              "memory-config.example.json", "smoke.example.json", "cue.example.yaml", "cue-memory.yaml",
+              "com.example.agent-memory-dream.plist"]
 BEGIN, END = "<!-- agent-memory:begin -->", "<!-- agent-memory:end -->"
 NUDGE_PREFIX, WAKE_PREFIX = "Memory: if something tangible", "Memory wake-up"
 QMD = shlex.split(os.environ.get("AGENT_MEMORY_QMD", "npx --yes @tobilu/qmd"))   # override: tests
@@ -129,9 +133,43 @@ def find_agent(cli, agent_id: str | None, name: str | None, cwd: Path) -> dict |
         agent_id = cands[0].get("id")
     a = maestro_json(cli, "show", "agent", agent_id)
     if isinstance(a, dict):
+        if a.get("success") is False or (a.get("error") and not a.get("agent") and not a.get("name")):
+            return {"_error": f"agent {agent_id} not found in this host's Maestro ({a.get('error') or 'no record'})"}
         a = a.get("agent", a)
         a.setdefault("id", agent_id)
     return a
+
+
+def over_ssh() -> bool:
+    return bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
+
+
+def known_here(cli, agent_id: str) -> bool:
+    a = find_agent(cli, agent_id, None, Path(".")) if cli else None
+    return isinstance(a, dict) and not a.get("_error") and a.get("id") == agent_id
+
+
+def ssh_caller(cli, a) -> tuple[str | None, str]:
+    """(id, how) of the agent the human chats with, when it lives in the Maestro of ANOTHER machine that reaches this
+    host over SSH (spec 2026-12-08). That Maestro applies the nudge and new-session message on its side and keeps
+    the turn history, so this host's Maestro (if any) can neither set them nor read them.
+
+    Signals: `--ssh-agent-id <id>` (or `none` to turn detection off); else this process runs under sshd
+    (SSH_CONNECTION) and Maestro passed the caller's id (MAESTRO_CALLER_AGENT_ID) that this host's Maestro does not
+    know; else an explicit `--agent-id` that this host's Maestro does not know, while under sshd."""
+    flag = (a.ssh_agent_id or "auto").strip()
+    if flag == "none":
+        return None, ""
+    if flag != "auto":
+        return flag, "--ssh-agent-id"
+    if not over_ssh():
+        return None, ""
+    caller = os.environ.get("MAESTRO_CALLER_AGENT_ID", "").strip()
+    if caller and not known_here(cli, caller):
+        return caller, "MAESTRO_CALLER_AGENT_ID, over SSH, not an agent of this host's Maestro"
+    if a.agent_id and not known_here(cli, a.agent_id):
+        return a.agent_id, "--agent-id, over SSH, not an agent of this host's Maestro"
+    return None, ""
 
 
 # ---------- 1. detect + plan ----------
@@ -188,11 +226,21 @@ def content_folders(vault: Path, agent_dir: str, spec: str) -> list[str]:
 def plan(a) -> dict:
     vault = Path(a.vault).expanduser().resolve()
     cli = None if a.no_maestro else maestro_cli()
-    agent = find_agent(cli, a.agent_id, a.agent_name, vault) if cli else None
+    caller, caller_how = ssh_caller(cli, a)
+    local_id = None if caller and caller == a.agent_id else a.agent_id
+    agent = find_agent(cli, local_id, a.agent_name, vault) if cli else None
     blockers, notes = [], []
     if agent and agent.get("_error"):
-        blockers.append(agent["_error"])
+        if caller:      # the conversational agent is elsewhere; this host's agent only runs the schedules
+            notes.append(f"this host's Maestro: {agent['_error']}; schedules go to MEMORY_MANUAL_STEPS.md")
+        else:
+            blockers.append(agent["_error"])
         agent = None
+    if caller:
+        notes.append(f"agent reached over SSH: the human chats with agent {caller} in another machine's Maestro "
+                      f"({caller_how}). Capture lines become an owner step there; the timeline source is off, "
+                      f"because this host cannot read that agent's turn history"
+                      + (f"; this host's agent {agent.get('id')} only runs the schedules" if agent else ""))
     name = (agent or {}).get("name") or a.agent_name or vault.name
     harness = (agent or {}).get("toolType") or a.harness
     ssh = bool(((agent or {}).get("sessionSshRemoteConfig") or {}).get("enabled"))
@@ -273,7 +321,7 @@ def plan(a) -> dict:
                "store_dir": "Store", "slug": slug})
     mc["promote"].update({"enabled": bool(model_cmd), "mode": "dry-run", "apply_after": apply_after,
                           "require_review": review_on,
-                          "sources": ["journal", "timeline"] if cli else ["journal"],
+                          "sources": ["journal", "timeline"] if cli and not caller else ["journal"],
                           "off_limits": a.off_limits if a.off_limits != "none" else "(?!x)x",
                           "off_limits_words": "the topics in promote.off_limits" if a.off_limits != "none"
                           else "no extra topics (credentials are always redacted)",
@@ -295,9 +343,12 @@ def plan(a) -> dict:
     nudge_line = (f"Memory: if something tangible happened this turn, journal it in {P['JOURNAL']}/YYYY-MM-DD.md "
                   f"under a stamped section (see {P['RULES']}/journal.md). A journal entry does not replace a "
                   f"reply, and the reply does not mention the journal.")
+    # 2026-12-08: only Claude Code loads MEMORY.md by itself. Codex and other harnesses have no autoload and no
+    # SessionStart hook, so the wake line reads the index unconditionally there.
+    index_autoloaded = harness == "claude-code"
     wake_line = (f"Memory wake-up (skip it when this message carries an Auto Run task document: do the task): "
-                 f"read {P['STORE']}/MEMORY.md if your harness has not loaded it, then the last three files in "
-                 f"{P['JOURNAL']}.")
+                 f"read {P['STORE']}/MEMORY.md" + (" if your harness has not loaded it" if index_autoloaded else "")
+                 + f", then the last three files in {P['JOURNAL']}.")
     if dream_on:
         wake_line += (f" Run MEMORY_DIR={P['DREAM_DIR']} python3 {P['TOOLS']}/memory.py show and treat its "
                       f"digest as background.")
@@ -358,18 +409,20 @@ def plan(a) -> dict:
     plan_ = {
         "spec_version": spec_version(), "created": dt.datetime.now().isoformat(timespec="seconds"),
         "mode": mode, "owner": a.owner, "agent": {"id": (agent or {}).get("id"), "name": name, "harness": harness,
-                                                  "ssh_remote": ssh},
+                                                  "ssh_remote": ssh, "ssh_caller": caller,
+                                                  "ssh_caller_how": caller_how},
         "slug": slug, "paths": P, "tz": tz, "python": py, "has_yaml": has_yaml, "node": node,
         "maestro_cli": cli, "model_cmd": model_cmd,
         "layers": {"search": search_on, "dream": dream_on, "promotion": bool(model_cmd), "smoke": bool(model_cmd),
-                   "capture": a.update_messages == "yes" and bool(agent)},
+                   "capture": a.update_messages == "yes" and bool(agent) and not caller},
         "reindex": reindex, "content_folders": folders, "projects": str(projects),
         "memory_config": mc, "dream_config": dc,
         "capture": {"nudge_line": nudge_line, "wake_line": wake_line, "nudge_now": cur_nudge, "wake_now": cur_wake},
         "cue_subscriptions": subs, "review_reminder": {"at": f"{apply_after} 09:00", "name": f"{slug}-memory-review"},
         "link_command": link, "blockers": blockers, "notes": notes,
         "options": {"nightly": a.nightly, "weekly": f"{weekday} {weekly}", "review_days": a.review_days,
-                    "require_review": a.require_review},   # None = not given: an update keeps the saved value
+                    "require_review": a.require_review,   # None = not given: an update keeps the saved value
+                    "update_messages": a.update_messages},
     }
     return plan_
 
@@ -380,6 +433,17 @@ def plan_markdown(p: dict) -> str:
          f"Time zone {p['tz']}.", ""]
     if p["blockers"]:
         L += ["## BLOCKED", ""] + [f"- {b}" for b in p["blockers"]] + [""]
+    if p["agent"].get("ssh_caller"):
+        L += ["## Agent reached over SSH", "",
+              f"The human chats with agent `{p['agent']['ssh_caller']}` in the Maestro of another machine, which runs "
+              f"this agent on this host over SSH ({p['agent']['ssh_caller_how']}).", "",
+              "- Capture: that Maestro adds the nudge and new-session message, so the memory lines become an owner "
+              "step there (`MEMORY_MANUAL_STEPS.md`, and the owner step in `MEMORY_VERIFY.md`).",
+              "- Promotion sources: journal only. The timeline source would read "
+              + (f"this host's agent `{p['agent']['id']}`, which has no human turns."
+                 if p["agent"]["id"] else "a Maestro this host cannot reach."),
+              f"- Schedules: {'Cue on this host, agent `' + p['agent']['id'] + '`' if p['agent']['id'] else 'MEMORY_MANUAL_STEPS.md'}.",
+              "- Wrong agent? Re-run with `--ssh-agent-id <id>` (or `none` to turn this off).", ""]
     L += ["## Layers", "", "| Layer | On |", "|---|---|"]
     L += [f"| {k} | {'ON' if v else 'OFF'} |" for k, v in p["layers"].items()]
     L += ["", "## Paths", "", "| Name | Path |", "|---|---|"] + [f"| `{k}` | `{v}` |" for k, v in p["paths"].items()]
@@ -531,6 +595,12 @@ def apply(p: dict, out: Path) -> int:
         if r.returncode:
             sh([py, "-m", "pip", "install", "--user", "--break-system-packages", "pyyaml"], timeout=300)
         log(f"pyyaml install: {'ok' if sh([py, '-c', 'import yaml']).returncode == 0 else 'FAILED'}")
+        # 2026-12-08: a --user install lands in a user site folder this process did not have on sys.path at
+        # start, so cue_write() below could not import it. Add it now.
+        import importlib
+        import site
+        site.addsitedir(site.getusersitepackages())
+        importlib.invalidate_caches()
     # folders, tools, spec
     for k in ("TOOLS", "STORE", "JOURNAL", "RULES", "SPEC", "MEMDIR", "STATE"):
         P[k].mkdir(parents=True, exist_ok=True)
@@ -563,11 +633,16 @@ def apply(p: dict, out: Path) -> int:
         dst.chmod(0o755)
         shipped[f] = h(new)
     shipped_f.write_text(json.dumps(shipped, indent=1))
-    for f in SPEC_FILES + ["README.md", "SPEC-README.md"]:
+    spec_added = []
+    for f in SPEC_FILES:
         if (ASSETS / f).exists():
+            if not (P["SPEC"] / f).exists():
+                spec_added.append(f)
             shutil.copy2(ASSETS / f, P["SPEC"] / f)
     log(f"tools installed in {P['TOOLS']}" + (f"; kept your edited {kept} (new copies as .new)" if kept else "")
         + (f"; earlier copies of {backed} saved as .before-{spec_version()}" if backed else ""))
+    if p["mode"] == "UPDATE" and spec_added:
+        log(f"spec set completed in {P['SPEC']}: added {', '.join(spec_added)}")
     p["_shipped"] = shipped
     r1 = sh([py, "test_memory_jobs.py"], timeout=300, cwd=P["TOOLS"])
     r2 = sh([py, "test_memory.py"], timeout=300, cwd=P["TOOLS"])
@@ -593,6 +668,12 @@ def apply(p: dict, out: Path) -> int:
             mc["promote"]["require_review"] = flag == "yes"
             if flag == "yes":
                 mc["promote"].setdefault("reviewed", False)
+        # 2026-12-08: an agent reached over SSH has no readable turn history on this host. An older install wired
+        # the timeline to this host's own agent, which has no human turns: drop the source on update.
+        srcs = mc["promote"].get("sources")
+        if p["agent"].get("ssh_caller") and isinstance(srcs, list) and "timeline" in srcs:
+            mc["promote"]["sources"] = [s for s in srcs if s != "timeline"]
+            log("timeline source removed: the agent is reached over SSH from another machine's Maestro")
     cfgp.write_text(json.dumps(mc, indent=2) + "\n")
     if p["dream_config"]:
         P["DREAM_DIR"].mkdir(parents=True, exist_ok=True)
@@ -725,13 +806,27 @@ def apply(p: dict, out: Path) -> int:
             log(f"review reminder {rr['name']} at {rr['at']}: exit {r.returncode}")
         else:
             log("no review reminder: promote.require_review is false")
-    else:
-        (out / "MEMORY_MANUAL_STEPS.md").write_text(
-            "# Manual steps (no Maestro)\n\nAdd to your agent's per-message prompt:\n\n" + p["capture"]["nudge_line"]
-            + "\n\nAdd to its session-start prompt:\n\n" + p["capture"]["wake_line"] + "\n\nSchedule these:\n\n"
-            + "\n".join(f"- {s['name']}: `{s['command']['shell'] if 'command' in s else s['prompt']}`"
-                        for s in p["cue_subscriptions"]) + "\n")
-        log("no Maestro: capture lines and schedules written to MEMORY_MANUAL_STEPS.md")
+    caller = p["agent"].get("ssh_caller")
+    manual = []
+    if caller and (p.get("options") or {}).get("update_messages", "yes") == "yes":
+        manual += [f"## Capture lines (agent reached over SSH)", "",
+                   f"The human chats with agent `{caller}` in the Maestro of another machine. That Maestro adds the "
+                   f"nudge and new-session message before it sends a turn here, so set them there: open the agent's "
+                   f"settings in that Maestro and append each line below to the existing text (keep what is there).",
+                   "", "Append to the **nudge message**:", "", p["capture"]["nudge_line"], "",
+                   "Append to the **new-session message**:", "", p["capture"]["wake_line"], ""]
+    if not (cli and aid):
+        if not caller:
+            manual += ["Add to your agent's per-message prompt:", "", p["capture"]["nudge_line"], "",
+                       "Add to its session-start prompt:", "", p["capture"]["wake_line"], ""]
+        manual += ["## Schedules", "", "Schedule these:", ""] + [
+            f"- {s['name']}: `{s['command']['shell'] if 'command' in s else s['prompt']}`"
+            for s in p["cue_subscriptions"]] + [""]
+    if manual:
+        title = "# Manual steps" + (" (no Maestro)" if not cli else "")
+        (out / "MEMORY_MANUAL_STEPS.md").write_text(title + "\n\n" + "\n".join(manual))
+        log("capture lines" + (" and schedules" if not (cli and aid) else "") + " written to MEMORY_MANUAL_STEPS.md"
+            + (f" (set them in the Maestro that runs agent {caller})" if caller else ""))
     # first runs, now, so the first real run is not at 3 a.m.
     env = os.environ | {"AGENT_VAULT": str(P["VAULT"]), "AGENT_DIR": p["paths"]["AGENT_DIR"], "AGENT_TZ": p["tz"],
                         "AGENT_MEMORY_STATE": p["paths"]["STATE"], "MAESTRO_AGENT_ID": aid or "",
@@ -822,12 +917,16 @@ def verify(p: dict, out: Path, fast: bool) -> int:
                         "MAESTRO_CLI": (p["maestro_cli"] or [""])[-1]}
     env.pop("AGENT_MEMORY", None)
 
-    def check(name, ok, evidence, skip=False):
-        rows.append((name, "SKIP" if skip else ("PASS" if ok else "FAIL"), evidence))
+    def check(name, ok, evidence, skip=False, warn=False):
+        # WARN: something the owner should look at; it never fails the install
+        rows.append((name, "SKIP" if skip else ("PASS" if ok else ("WARN" if warn else "FAIL")), evidence))
 
     T = P["TOOLS"]
     r = sh([py, str(T / "memory_index_check.py"), str(P["STORE"])], env=env)
     check("index check", r.returncode == 0, (r.stdout.strip().splitlines() or ["exit " + str(r.returncode)])[-1])
+    missing = [f for f in SPEC_FILES if (ASSETS / f).exists() and not (P["SPEC"] / f).exists()]
+    check("spec set", not missing, f"missing in Memory/Spec: {', '.join(missing)}" if missing
+          else f"{len(SPEC_FILES)} files in Memory/Spec, CHANGELOG.md included")
     ins = P["INSTRUCTIONS"]
     n = ins.read_text().count(BEGIN) if ins.exists() else 0
     check("instruction block once", n == 1, f"{n} block(s) in {ins.name}")
@@ -876,13 +975,34 @@ def verify(p: dict, out: Path, fast: bool) -> int:
         ok = (nud.count(NUDGE_PREFIX) == 1 and wk.count(WAKE_PREFIX) == 1
               and strip_line(p["capture"]["nudge_now"], NUDGE_PREFIX) in nud
               and strip_line(p["capture"]["wake_now"], WAKE_PREFIX) in wk) if p["layers"]["capture"] else True
-        check("capture wired", ok, "memory line once in nudge and new-session message, earlier text kept",
-              skip=not p["layers"]["capture"])
+        if not p["agent"].get("ssh_caller"):
+            check("capture wired", ok, "memory line once in nudge and new-session message, earlier text kept",
+                  skip=not p["layers"]["capture"])
         subs = maestro_json(cli, "cue", "list") or []
         subs = subs if isinstance(subs, list) else subs.get("subscriptions", [])
         live = {s.get("name") for s in subs if s.get("enabled", True) is not False}
         want = {s["name"] for s in p["cue_subscriptions"]}
         check("schedules live", want <= live, f"{len(want & live)}/{len(want)} subscriptions visible and enabled")
+    caller = p["agent"].get("ssh_caller")
+    if caller:
+        check("capture wired", True, f"owner step: set the lines in the Maestro that runs agent {caller}", skip=True)
+    sources = (json.loads((P["MEMDIR"] / "config.json").read_text()).get("promote") or {}).get("sources") or []
+    if "timeline" in sources and cli and aid:
+        # 2026-12-08: a timeline that reads an agent with no human turns returns 0 chars every night, silently
+        now = dt.datetime.now().astimezone()
+        r = sh([*cli, "timeline", "--agent", aid, "--sources", "history", "--since",
+                (now - dt.timedelta(days=7)).isoformat(timespec="seconds"), "--until", now.isoformat(timespec="seconds"),
+                "--per-source", "500", "--tail", "500", "--json"], timeout=60)
+        try:
+            n = len(json.loads(r.stdout).get("events") or [])
+            check("timeline source", n > 0, f"{n} turns in 7 days for agent {aid}" if n else
+                  f"0 turns in 7 days for agent {aid}: if the human chats with this agent from another machine's "
+                  f"Maestro over SSH, re-run with --ssh-agent-id (README: Agent reached over SSH)", warn=True)
+        except Exception:
+            check("timeline source", False, f"timeline not readable (exit {r.returncode}); promotion logs it as "
+                  f"skipped", warn=True)
+    elif caller:
+        check("timeline source", True, "off: the agent's turn history lives in another machine's Maestro", skip=True)
     rej = ins.with_name(ins.name + ".rejected")
     rej_before = rej.read_bytes() if rej.exists() else None
     before = ins.read_bytes()
@@ -904,6 +1024,10 @@ def verify(p: dict, out: Path, fast: bool) -> int:
     if p["link_command"] not in ("linked",) and not p["link_command"].startswith("n/a"):
         L += ["", "**Owner step (one write outside the vault):** link the harness memory folder to the store:", "",
               f"`! {p['link_command']}`"]
+    if caller and (p.get("options") or {}).get("update_messages", "yes") == "yes":
+        L += ["", f"**Owner step (agent reached over SSH):** in the Maestro you chat from, append the two memory "
+              f"lines in `{out / 'MEMORY_MANUAL_STEPS.md'}` to agent `{caller}`'s nudge message and new-session "
+              f"message. Until then nothing reminds the agent to journal."]
     (out / "MEMORY_VERIFY.md").write_text("\n".join(L) + "\n")
     print("\n".join(L))
     if not fails:
@@ -941,6 +1065,9 @@ def main(argv=None) -> int:
     ap.add_argument("--agent-folder", default="Agent")
     ap.add_argument("--agent-id")
     ap.add_argument("--agent-name")
+    ap.add_argument("--ssh-agent-id", default="auto",
+                    help="the agent the human chats with, in another machine's Maestro that runs this agent here "
+                         "over SSH; `auto` detects it (SSH_CONNECTION + MAESTRO_CALLER_AGENT_ID), `none` turns it off")
     ap.add_argument("--harness", default="claude-code", help="used only without Maestro")
     ap.add_argument("--slug")
     ap.add_argument("--content-folders", default="auto")

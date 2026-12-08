@@ -41,7 +41,10 @@ MODES
 
 CONFIG KEYS (Memory/config.json; all optional)
   promote.journal_glob   journal files for a day, relative to the agent folder, `{date}` = YYYY-MM-DD;
-                         default `Journal/{date}.md`; a day may span several files
+                         default `Journal/{date}.md`; a day may span several files. A list of globs is read in
+                         list order (put the day file first); a `<date>.md` no glob matches is named in the log
+  promote.redaction_warn_share  the log warns when off_limits redacts this share of the day's source lines
+                         (default 0.25, from 20 lines up); memory_lint.py warns too
   store_dir              the fact store folder (holds MEMORY.md), relative to the Memory folder; default
                          `Store`, `.` = flat. Never guessed
   promote.maestro_cli    Maestro CLI for the timeline source (env MAESTRO_CLI wins); then `maestro-cli` on
@@ -147,26 +150,68 @@ def log(msg: str) -> None:
 DEFAULT_JOURNAL_GLOB = "Journal/{date}.md"
 
 
+def journal_patterns() -> list[str]:
+    """Config `promote.journal_glob`: one glob or a list of globs (spec 2026-12-08), in priority order."""
+    raw = (ms.config().get("promote") or {}).get("journal_glob") or DEFAULT_JOURNAL_GLOB
+    pats = [raw] if isinstance(raw, str) else [str(x) for x in raw if x] if isinstance(raw, list) else []
+    return pats or [DEFAULT_JOURNAL_GLOB]
+
+
+def _journal_path(pat: str, day: str) -> Path:
+    full = Path(pat.replace("{date}", glob.escape(day))).expanduser()
+    return full if full.is_absolute() else ms.AGENT / full
+
+
+def _file_key(p: Path):
+    st = p.stat()
+    return st.st_dev, st.st_ino            # one file twice (a case-insensitive disk, two globs): read it once
+
+
 def journal_files(day: str) -> list[Path]:
     """Config `promote.journal_glob`, relative to the agent folder (or absolute), `{date}` = YYYY-MM-DD.
-    Default `Journal/{date}.md`. A day may span several files; they are read in name order (G14)."""
-    pat = str((ms.config().get("promote") or {}).get("journal_glob") or DEFAULT_JOURNAL_GLOB)
-    pat = pat.replace("{date}", glob.escape(day))
-    full = Path(pat).expanduser()
-    full = full if full.is_absolute() else ms.AGENT / full
-    return [Path(f) for f in sorted(glob.glob(str(full))) if Path(f).is_file()]
+    Default `Journal/{date}.md`. A day may span several files (G14): each glob's files are read in name order, and
+    with a list of globs the first glob's files come first, so the files that matter most fit the source budget."""
+    out, seen = [], set()
+    for pat in journal_patterns():
+        for f in sorted(glob.glob(str(_journal_path(pat, day)))):
+            p = Path(f)
+            if p.is_file() and _file_key(p) not in seen:
+                seen.add(_file_key(p))
+                out.append(p)
+    return out
+
+
+def unmatched_day_files(day: str, files: list[Path]) -> list[Path]:
+    """A `<date>.md` in a glob's folder that no glob matched. A custom glob such as `JOURNAL/{date}-*.md` skips
+    the per-day file itself (spec 2026-12-08); the report names it instead of losing it in silence."""
+    seen = {_file_key(p) for p in files}
+    out = []
+    for pat in journal_patterns():
+        cand = _journal_path(pat, day).parent / f"{day}.md"
+        if cand.is_file() and _file_key(cand) not in seen:
+            seen.add(_file_key(cand))
+            out.append(cand)
+    return out
+
+
+JOURNAL_FILES: list[dict] = []     # the last src_journal(): name, chars, and first line in its text
 
 
 def src_journal(day: str) -> str:
     files = journal_files(day)
     parts = []
+    JOURNAL_FILES.clear()
+    line = 0
     for p in files:
         text = p.read_text()
         text = re.sub(r"<!--.*?-->", "", text, flags=re.S)            # session markers
         text = re.sub(r"\[↩ [^\]]*\]\(maestro://[^)]*\)", "", text)    # deep links
         text = text.strip()
         if text:
-            parts.append(f"### file: {p.name}\n{text}" if len(files) > 1 else text)
+            part = f"### file: {p.name}\n{text}" if len(files) > 1 else text
+            JOURNAL_FILES.append({"name": p.name, "chars": len(text), "line": line})
+            line += len(part.splitlines()) + 1                         # parts are joined by one blank line
+            parts.append(part)
     return "\n\n".join(parts)
 
 
@@ -254,13 +299,33 @@ At most {cap} elements. Prefer fewer, stronger memories.
 """
 
 
-LAST_SOURCES: dict = {"text": "", "skipped": {}, "redacted": {"off_limits": 0, "secret": 0}}
+LAST_SOURCES: dict = {"text": "", "skipped": {}, "redacted": {"off_limits": 0, "secret": 0}, "lines": 0,
+                      "journal_files": [], "truncation": None, "unmatched": []}
+REDACTION_WARN_SHARE = 0.25         # promote.redaction_warn_share: off-limits share of source lines that warns
+REDACTION_WARN_MIN_LINES = 20       # below this many source lines a share means little
+
+
+def redaction_share(lines: int, off: int) -> float | None:
+    return off / lines if lines >= REDACTION_WARN_MIN_LINES else None
+
+
+def truncation(budget: int, total: int, spans: list[tuple[str, int, int]], files: list[dict]) -> dict:
+    """What the budget cut. `spans`: (source, start, end) in the joined text; `files`: journal files with their
+    start and end offsets in it. A file or source that starts past the budget was dropped; one that straddles it
+    was cut (spec 2026-12-08)."""
+    return {"budget": budget, "total": total,
+            "files_dropped": [f["name"] for f in files if f["start"] >= budget],
+            "files_cut": [f["name"] for f in files if f["start"] < budget < f["end"]],
+            "sources_dropped": [s for s, a, _ in spans if a >= budget],
+            "sources_cut": [s for s, a, b in spans if a < budget < b]}
 
 
 def build_prompt(day: str, cfg: dict) -> tuple[str, dict]:
     pc = cfg.get("promote", {})
     budget = int(pc.get("max_source_chars", 60000))
     parts, sizes, skipped, redacted = [], {}, {}, {"off_limits": 0, "secret": 0}
+    spans, files, total_lines, pos = [], [], 0, 0
+    JOURNAL_FILES.clear()
     rx = off_limits()
     for name in pc.get("sources", list(SOURCES)):
         fn = SOURCES.get(name)
@@ -277,12 +342,31 @@ def build_prompt(day: str, cfg: dict) -> tuple[str, dict]:
         txt, n = ms.redact(txt, rx)
         for k in redacted:
             redacted[k] += n[k]
+        total_lines += len(txt.splitlines())
         sizes[name] = len(txt)
         if txt:
-            parts.append(f"--- source: {name} ---\n{txt}")
+            head = f"--- source: {name} ---\n"
+            start = pos + (2 if parts else 0)
+            if name == "journal":            # redact() keeps one line per line, so line numbers still hold
+                offs, acc = [], start + len(head)
+                for ln in txt.split("\n"):
+                    offs.append(acc)
+                    acc += len(ln) + 1
+                for i, f in enumerate(JOURNAL_FILES):
+                    nxt = JOURNAL_FILES[i + 1]["line"] if i + 1 < len(JOURNAL_FILES) else len(offs)
+                    files.append({**f, "start": offs[min(f["line"], len(offs) - 1)],
+                                  "end": offs[nxt - 1] if nxt < len(offs) else start + len(head) + len(txt)})
+            parts.append(head + txt)
+            pos = start + len(parts[-1])
+            spans.append((name, start, pos))
     LAST_SOURCES["skipped"], LAST_SOURCES["redacted"] = skipped, redacted
+    LAST_SOURCES["lines"], LAST_SOURCES["journal_files"] = total_lines, files
+    LAST_SOURCES["unmatched"] = [str(p) for p in unmatched_day_files(day, journal_files(day))] \
+        if "journal" in pc.get("sources", list(SOURCES)) else []
     blob = "\n\n".join(parts)
+    LAST_SOURCES["truncation"] = None
     if len(blob) > budget:
+        LAST_SOURCES["truncation"] = truncation(budget, len(blob), spans, files)
         blob = blob[:budget] + "\n[truncated]"
     LAST_SOURCES["text"] = blob             # what the model saw: quotes are checked against this (G10)
     catalog = "\n".join(f"{m.slug} | {m.type} | {m.description[:160]}" for m in ms.load_all())
@@ -419,16 +503,44 @@ def write_log(day: str, mode: str, sizes: dict, keep: list, dropped: list, resul
     if sk:
         src += "; skipped: " + "; ".join(f"{k} ({v})" for k, v in sk.items())
     rd = LAST_SOURCES.get("redacted") or {}
+    total = int(LAST_SOURCES.get("lines") or 0)
     if any(rd.values()):
-        src += f"; redacted before the model: {rd.get('off_limits', 0)} off-limits, {rd.get('secret', 0)} secret line(s)"
+        off = rd.get("off_limits", 0)
+        src += (f"; redacted before the model: {off} off-limits, {rd.get('secret', 0)} secret line(s)"
+                + (f" (off-limits: {off / total:.0%} of {total:,} lines)" if total else ""))
     unq = sum(1 for why, _ in dropped if why == UNQUOTED)
     lines = [f"Summary:: {mode}: {len(keep)} proposed, {len(results)} written, {len(dropped)} dropped "
              f"({unq} unquoted)",
              "", f"# Memory Promotion {day}", "",
-             f"- Mode: **{mode}**  ", f"- Sources: {src}  ",
-             f"- Run: {dt.datetime.now(ms.TZ):%Y-%m-%d %H:%M %Z}"]
+             f"- Mode: **{mode}**  ", f"- Sources: {src}  "]
+    jf = LAST_SOURCES.get("journal_files") or []
+    if jf:          # spec 2026-12-08: per-file sizes, so a noisy file that crowds the budget is visible
+        lines.append("- Journal files: " + ", ".join(f"`{f['name']}` {f['chars']:,}" for f in jf) + " chars  ")
+    tr = LAST_SOURCES.get("truncation")
+    if tr:
+        lines.append(f"- truncated: {len(tr['files_dropped'])} files dropped (sources {tr['total']:,} chars, budget "
+                     f"`promote.max_source_chars` {tr['budget']:,})"
+                     + (f"; dropped: {', '.join(tr['files_dropped'])}" if tr["files_dropped"] else "")
+                     + (f"; cut: {', '.join(tr['files_cut'] + tr['sources_cut'])}"
+                        if tr["files_cut"] or tr["sources_cut"] else "")
+                     + (f"; sources dropped: {', '.join(tr['sources_dropped'])}" if tr["sources_dropped"] else "")
+                     + "  ")
+    lines.append(f"- Run: {dt.datetime.now(ms.TZ):%Y-%m-%d %H:%M %Z}")
     if note:
         lines += ["", f"> [!NOTE]\n> {note}"]
+    share = redaction_share(total, rd.get("off_limits", 0))
+    warn_at = float((ms.config().get("promote") or {}).get("redaction_warn_share", REDACTION_WARN_SHARE))
+    if share is not None and share >= warn_at:
+        lines += ["", f"> [!WARNING]\n> `promote.off_limits` redacted {share:.0%} of this day's source lines "
+                  f"({rd.get('off_limits', 0):,} of {total:,}), so the model saw little of the day. If the regex holds "
+                  f"words your work uses every day, narrow it to personal-data phrases (SPEC-README: Tuning "
+                  f"off_limits)."]
+    for u in LAST_SOURCES.get("unmatched") or []:
+        lines += ["", f"> [!WARNING]\n> `{u}` exists but no `promote.journal_glob` pattern matches it, so it was not "
+                  f"read. Add its pattern first in a list, for example `[\"Journal/{{date}}.md\", \"Journal/{{date}}-*.md\"]`."]
+    if tr and tr["files_dropped"]:
+        lines += ["", "> [!WARNING]\n> The source budget dropped whole journal files. Put the day file first "
+                  "(a list `promote.journal_glob`), and have scheduled jobs journal only on a change or a failure."]
     lines += ["", "## Proposals", ""]
     if not keep:
         lines.append("Nothing worth remembering long-term.")
@@ -466,6 +578,30 @@ def save_state(st: dict) -> None:
     tmp = STATE_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(st, indent=1))
     tmp.replace(STATE_FILE)
+
+
+NIGHTS_FILE = ms.STATE / "promote_nights.json"
+
+
+def record_night(day: str, sizes: dict) -> None:
+    """Per-day source statistics for memory_lint.py (spec 2026-12-08): chars per source, skipped sources, lines
+    redacted. Kept for 60 days, written in every mode. Separate from promote.json, which marks days applied."""
+    try:
+        nights = json.loads(NIGHTS_FILE.read_text())
+    except Exception:
+        nights = {}
+    rd, tr = LAST_SOURCES.get("redacted") or {}, LAST_SOURCES.get("truncation") or {}
+    nights[day] = {"sizes": sizes, "skipped": sorted(LAST_SOURCES.get("skipped") or {}),
+                   "lines": LAST_SOURCES.get("lines", 0), "off_limits": rd.get("off_limits", 0),
+                   "secret": rd.get("secret", 0), "files_dropped": len(tr.get("files_dropped") or []),
+                   "agent": AGENT_ID}
+    try:
+        ms.STATE.mkdir(parents=True, exist_ok=True)
+        tmp = NIGHTS_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(sorted(nights.items())[-60:]), indent=1))
+        tmp.replace(NIGHTS_FILE)
+    except OSError as e:
+        log(f"{day}: could not record source statistics ({e})")
 
 
 def review_gate(pc: dict) -> tuple[bool, str]:
@@ -550,6 +686,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.print_prompt:
         print(prompt)
         return 0
+    record_night(day, sizes)
     if not any(sizes.values()):
         p = write_log(day, mode, sizes, [], [], [], "Nothing was captured for this day.")
         log(f"{day}: nothing captured; log {p.name}")
