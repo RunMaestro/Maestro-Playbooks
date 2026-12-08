@@ -21,6 +21,8 @@ CLAUDE.md; this file holds the full rule and its evidence. -->
   - `session-id:` is a full UUID or it is absent. Do not invent one; a headless run with no session says so.
   - The transcript id is the durable way back (`claude --resume <id>`); session/tab ids die when tabs close.
 - Do not start a journal until something tangible has happened. Waking up and browsing is not an entry.
+- Scheduled jobs journal only on a change or a failure. A heartbeat that writes every 15 minutes makes 96
+  entries a day, and nightly promotion reads a fixed budget of journal text: the heartbeats crowd out real work.
 - Never remove earlier entries for the same day. To shorten, condense without losing what was done.
 
 ## Example Day File

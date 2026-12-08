@@ -18,6 +18,7 @@ deterministic.
            Files first, then indexes, then the report. Every change is a line in the dream log.
   Recall   lexical similarity + subject adjacency, R breaks ties (a static R/salience weighting lost to plain
            lexical in a backtest). A recall is rehearsal: touched memories get reinforced at the next dream.
+           It reads this store only and never calls search (qmd): on a thin result the agent searches next.
   Switches config.json (enabled, readonly, per-phase); AGENT_MEMORY=0 or a .disabled file beats everything.
            Fail-open: any error means "no memory", never a broken session.
 

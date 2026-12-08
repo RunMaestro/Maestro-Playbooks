@@ -1,6 +1,6 @@
 # Multi-Layer Agent Memory: Implementation Guide
 
-Spec version: 2026-11-11.3
+Spec version: 2026-12-08
 
 A layered long-term memory for a Claude Code agent that lives in a markdown vault. It has seven layers, each
 with its own store and its own off switch. Every memory is a plain markdown file that a human can read and edit.
@@ -23,7 +23,7 @@ measured. This file is the build order.
 | `qmd-update.sh` | L4 | Collection setup and the 2-hourly re-index |
 | `memory.py` | L5 | The dream: store, decay, tiers, 8-phase nightly consolidation, recall, switches |
 | `test_memory.py` | L5 | 12 tests; temp store, model stubbed (one runs a stub `model_cmd`) |
-| `test_memory_jobs.py` | L2 jobs | 53 tests for promotion and smoke: review gate, shard and pointer, shard path, source quotes, verdict parsing, Maestro CLI resolution and failures, redaction, one test per credential pattern, journal glob, `model_cmd`, `store_dir`; temp vaults, stub commands, synthetic credentials only |
+| `test_memory_jobs.py` | L2 jobs | 59 tests for promotion, lint and smoke: review gate, shard and pointer, shard path, source quotes, verdict parsing, Maestro CLI resolution and failures, redaction, one test per credential pattern, journal glob (one or a list), source budget report, off-limits share, empty-timeline warning, spec copy check, `model_cmd`, `store_dir`; temp vaults, stub commands, synthetic credentials only |
 | `memory-record.schema.json` | L5 | Front-matter schema for a memory record |
 | `config.example.json` | L5 | Switches, owner and people names, sensitive-topic filter, transcript roles |
 | `cc_sessions.py` | L3 to L5 | Converts Claude Code JSONL transcripts into the session folders the dream replays |
@@ -31,11 +31,11 @@ measured. This file is the build order.
 | `cue.example.yaml` | scheduling | Maestro Cue subscriptions (plus cron equivalents) |
 | `com.example.agent-memory-dream.plist` | scheduling | launchd agent for the nightly dream |
 | `memstore.py` | L1, L2 | Shared store access: lenient front-matter parse, metadata edits, index pointers, lexical recall, switches, model call |
-| `memory_promote.py` | L3 to L2 | Nightly promotion: replay a day, one extraction call, validate, write with sources, log |
-| `memory_lint.py` | L2 | Nightly, no model: dead paths and `verified:` stamps, decision `reopen_if` checks, index integrity, spec drift warning, health page |
+| `memory_promote.py` | L3 to L2 | Nightly promotion: replay a day, one extraction call, validate, write with sources, log (per-file sizes, what the budget dropped, the off-limits share) |
+| `memory_lint.py` | L2 | Nightly, no model: dead paths and `verified:` stamps, decision `reopen_if` checks, index integrity, spec drift warning, source warnings (empty timeline, high off-limits share, dropped journal files, incomplete spec copy), health page |
 | `memory_smoke.py` | L2 | Weekly fixed-question test: answers and refusals |
 | `install_memory.py` | all | One-command install: plan, apply, verify; safe to re-run |
-| `test_install_memory.py` | all | 9 installer tests: fresh, re-run, edited tool and rules, paths outside the vault, quoting |
+| `test_install_memory.py` | all | 13 installer tests: fresh, re-run, edited tool and rules, paths outside the vault, quoting, Codex wake line, spec set on update, agent reached over SSH, empty timeline warning |
 | `run_guarded.py` | jobs | Runs one scheduled job inside the protected-files guard |
 | `protected_files.py` | jobs | Snapshot and restore of identity files around every background job |
 | `memory-config.example.json` | L2 jobs | Switches, owner and agent names, promotion mode and date, off-limits topics |
@@ -212,7 +212,7 @@ from. Each night `memory_lint.py` reads the `Spec version:` line from that gist'
 no `gh`, or no `lint.spec_gist`, it logs `drift check skipped (...)`. `lint.drift_check: false` turns it off; it is on
 by default. The id is not built in, because these files are also published in places where the gist link must not
 appear. Versions compare by date, then suffix; a bare date sorts before `.1`.
-5. `python3 test_memory_jobs.py` prints `all passed` (53 tests).
+5. `python3 test_memory_jobs.py` prints `all passed` (59 tests).
 6. With the gate closed, `python3 memory_promote.py --apply; echo $?` prints `3` and `Memory/Promotions/` gains no
    file.
 
@@ -226,7 +226,7 @@ starts with no human to re-explain context. Capture does not depend on it.
 | Command | Does |
 |---|---|
 | `memory.py status` | Switches, counts by tier, last dream |
-| `memory.py recall "q"` | What the agent would get back (no rehearsal side effect) |
+| `memory.py recall "q"` | What the agent would get back from the L5 store (no rehearsal side effect). JSON, `[]` on no hit. It never searches qmd: widening to search is the agent's next step |
 | `memory.py add "fact" [--rule]` | File one memory now |
 | `memory.py dreams 3` | Last three dream logs |
 | `memory.py forget "text"` | Move the best match to `Archive/` as forgotten |
@@ -255,12 +255,17 @@ guide builds.
 | Key | Where | Default | Set it when |
 |---|---|---|---|
 | `model_cmd` | both configs (top level) | absent or `null`: `["claude", "-p", "--model", "{model}"]` | Your model CLI is not Claude Code. An argv list; the prompt goes on stdin and the answer is read from stdout. `{model}` in any argument is replaced by the job's model (`promote.model`, `smoke.model`, or L5 `model`); with no `{model}`, no model name is passed |
-| `promote.journal_glob` | memory config | `Journal/{date}.md` | Your journal has another layout. Relative to `<AGENT_VAULT>/<AGENT_DIR>` (`..` allowed) or absolute; `{date}` is `YYYY-MM-DD`. A day may span several files: they are read in name order, each under a `### file:` header |
+| `promote.journal_glob` | memory config | `Journal/{date}.md` | Your journal has another layout. One glob or a list of globs, relative to `<AGENT_VAULT>/<AGENT_DIR>` (`..` allowed) or absolute; `{date}` is `YYYY-MM-DD`. A day may span several files, each under a `### file:` header: each glob's files are read in name order, and a list is read in list order. See "Journal files and the source budget" below |
 | `promote.maestro_cli` | memory config | `null`: env `MAESTRO_CLI`, then `maestro-cli` on `PATH`, then the macOS app bundle | The CLI is somewhere else. A `.js` path runs under `node`. When none is found, the timeline source is logged as **skipped** with the reason, never as an empty source |
 
-**The timeline source needs** `maestro-cli timeline --agent <id> --sources history --since <ISO> --until <ISO> --per-source 500 --tail 500 --json`, which returns `{"events": [{"ts": <ms>, "text": "..."}]}`. **It needs Maestro CLI `1.1.1-RC` or later.** Older versions (for example `1.1.0-RC`) have no `timeline` command: they exit 1, and the source is logged as `skipped (exit 1: ...)` with the CLI's first stderr line, while the other sources still run. Check yours with `maestro-cli --version`. Output that is not JSON is skipped the same way. Set `promote.sources` without `timeline` to turn it off.
 | `store_dir` | memory config (top level) | `Store` | Your fact store is not `Memory/Store/`. Relative to `Memory/` or absolute; `"."` means a flat `Memory/` folder holding `MEMORY.md` and the memory files. Never guessed: a missing folder makes promotion exit 2 with `no core index at ...` |
 | `promote.promoted_shard` | memory config | `null`: `<store_dir>/index_promoted.md` | The promoted shard lives somewhere other than the store folder (relative to `Memory/`) |
+
+**The timeline source needs** `maestro-cli timeline --agent <id> --sources history --since <ISO> --until <ISO> --per-source 500 --tail 500 --json`, which returns `{"events": [{"ts": <ms>, "text": "..."}]}`. **It needs Maestro CLI `1.1.1-RC` or later.** Older versions (for example `1.1.0-RC`) have no `timeline` command: they exit 1, and the source is logged as `skipped (exit 1: ...)` with the CLI's first stderr line, while the other sources still run. Check yours with `maestro-cli --version`. Output that is not JSON is skipped the same way. Set `promote.sources` without `timeline` to turn it off.
+It reads the turns of the agent in `MAESTRO_AGENT_ID`. An agent with no human turns returns 0 chars every night
+and nothing fails: `memory_lint.py` prints `WARN timeline source` after `lint.timeline_empty_nights` (default 3)
+such nights, and the installer's verify shows a `timeline source | WARN` row. The usual cause is an agent reached over
+SSH (next section).
 
 **Codex example (untested by the author of this spec):**
 
@@ -272,6 +277,52 @@ guide builds.
 (`haiku`, `sonnet`) are Claude names, so this example leaves out `{model}`. To pick a model, add
 `"-m", "{model}"` and set `promote.model`, `smoke.model` and the L5 `model` to names your CLI accepts. The smoke
 judge reads the first line that is only YES or NO, so channel labels and token footers are fine.
+
+**Wake-up on Codex.** Claude Code loads `MEMORY.md` into every session by itself. Codex has no such autoload and no
+SessionStart hook, so on Codex the wake-up line (the agent's new-session message) must read `MEMORY.md`
+unconditionally, and also the L5 hot digest (`memory.py show`) when the dream is on. Do not write "read it if your
+harness has not loaded it": a Codex agent may decide it has. `install_memory.py` writes the conditional form only for
+Claude Code (since `2026-12-08`); for an agent it cannot look up in Maestro, pass `--harness codex`.
+
+### Agent reached over SSH
+
+Maestro can run an agent on another host over SSH. The Maestro you chat from (call it the desktop) adds the nudge
+and new-session message to each turn before it sends it, and keeps the turn history. The host only receives the
+finished prompt. Two things follow when the installer runs on that host, as it does when the agent runs it:
+
+- **Capture.** The memory lines must go into the desktop agent's nudge and new-session message. A Maestro on the
+  host, if any, has different agents; writing the lines there reaches nobody.
+- **Timeline.** `maestro-cli timeline` on the host cannot read the desktop's history. Pointed at the host's own
+  agent, it returns 0 chars every night.
+
+`install_memory.py plan` detects this: the process runs under sshd (`SSH_CONNECTION`) and Maestro passed the
+caller's id (`MAESTRO_CALLER_AGENT_ID`), which the host's Maestro does not know. It then names the desktop agent in a
+`## Agent reached over SSH` section of `MEMORY_PLAN.md`, turns the timeline source off (`promote.sources:
+["journal"]`, also on update), writes the capture lines to `MEMORY_MANUAL_STEPS.md` as an owner step for the
+desktop, and still schedules the jobs in the host's Maestro Cue when the host has an agent in the vault. Override the
+detection with `--ssh-agent-id <desktop agent id>`, or turn it off with `--ssh-agent-id none`. Built by hand: put
+the lines in the desktop agent's settings, and leave `timeline` out of `promote.sources`.
+
+### Journal files and the source budget
+
+Promotion sends at most `promote.max_source_chars` (default 60,000) of the day's sources to the model. The cut is
+head-first: journal files in order, then the timeline. Each promotion log lists every journal file with its size,
+and when the budget cuts, a `truncated: N files dropped` line names the dropped files.
+
+- **Put the day file first.** A glob such as `JOURNAL/{date}-*.md` does not match `JOURNAL/<date>.md`, and in name
+  order `2026-11-09-0900-x.md` sorts before `2026-11-09.md`. Use a list:
+  `["Journal/{date}.md", "Journal/{date}-*.md"]`. The log names a `<date>.md` that no glob matched.
+- **Scheduled jobs journal only on a change or a failure.** A heartbeat job that writes a file every 15 minutes
+  makes 96 files a day, and they crowd out the work you want remembered.
+
+### Tuning `off_limits`
+
+`promote.off_limits` redacts every matching source line before the model sees it. Write it for personal data you
+never want stored (`\b(diagnosis|salary|home address)\b`), not for words your work uses every day. An agent whose
+work is about clients, email or tokens loses most of its journal to a regex with `client|email|token` in it. Each
+promotion log gives the off-limits share of the day's lines and warns from `promote.redaction_warn_share` (default
+`0.25`, from 20 lines up); `memory_lint.py` prints `WARN off_limits` for the newest night. Credentials are always
+redacted by the fixed patterns below, so `off_limits` does not need words like `token` or `password`.
 
 **What never reaches the model.** Before the promotion call, every source line that matches
 `promote.off_limits` or a credential pattern is replaced by a `[redacted: ...]` marker. The patterns are listed by
@@ -299,6 +350,11 @@ field is missing, you built from a revision older than `2026-11-10`: read every 
 3. Re-run the README check of every layer the changes touch. Then set `spec_version` in both configs to the new
    version. Set it last, so the field never claims a version whose checks have not passed.
 4. Copy scripts over yours only if you have not changed them. If you have, diff first.
+
+With the installer, an update is one command: re-run `install_memory.py all` with the same flags. It copies the tools
+and the full spec set (every document and example, `CHANGELOG.md` included) into `Memory/Spec/`, so an install made
+before a file existed gains it. `memory_lint.py` prints `WARN spec copy` when `Memory/Spec/` lacks `CHANGELOG.md`,
+`SPEC-README.md` or `ARCHITECTURE.md`.
 
 ## Security Notes
 

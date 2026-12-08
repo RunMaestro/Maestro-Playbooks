@@ -4,6 +4,46 @@ Spec versions are release dates, `YYYY-MM-DD`. A second release on the same day 
 Newest first. Each version lists what changed, the new files, and the **breaking** changes an existing install
 must apply. Find the version you run in `spec_version` in your configs (see `README.md`, Upgrading).
 
+## 2026-12-08
+
+Fixes from an audit of a real install on a Codex agent that Maestro runs over SSH. Labeled by release date, as the
+version scheme above says; it follows `2026-11-11.3`.
+
+### Changed
+
+| # | File | Change | Breaking? |
+|---|---|---|---|
+| A1 | `install_memory.py` | **Agent reached over SSH.** `plan` detects an install that runs on an SSH host for an agent of another machine's Maestro: `SSH_CONNECTION` is set and Maestro's `MAESTRO_CALLER_AGENT_ID` names an agent this host's Maestro does not know (or `--agent-id` does). It writes a `## Agent reached over SSH` plan section, turns the timeline source off (`promote.sources: ["journal"]`; an update removes `timeline` from an older install), writes no memory line into this host's agents, puts the capture lines in `MEMORY_MANUAL_STEPS.md`, and lists them as an owner step in `MEMORY_VERIFY.md`. Schedules still go to this host's Cue when it has an agent in the vault. New flag `--ssh-agent-id <id>\|none\|auto` (default `auto`). Before, the installer wired this host's own agent: the capture lines never reached the agent the human chats with, and the timeline read an agent with no human turns (0 chars every night, never flagged) | No. An SSH install moves its capture lines to an owner step |
+| A2 | `install_memory.py` | `find_agent()` treats `{"success": false}` from `maestro-cli show agent` as "not found". Before, an unknown `--agent-id` became an agent with that id and no name | No |
+| A3 | `install_memory.py` | `verify` adds a `timeline source` row: 0 turns in 7 days for the configured agent is `WARN`, which never fails the install. New status `WARN` | No |
+| A4 | `memory_lint.py`, `memory_promote.py` | `memory_promote.py` writes per-night source statistics to `<state>/promote_nights.json` in every mode (chars per source, skipped sources, lines, lines redacted, journal files dropped). `memory_lint.py` prints `WARN timeline source` after `lint.timeline_empty_nights` (default 3) nights of a 0-char timeline, and lists warnings on the health page with a "Last promotion sources" row. Exit code unchanged | No |
+| A5 | `install_memory.py` | **Codex wake line.** Only Claude Code autoloads `MEMORY.md`. For any other harness the wake line reads `MEMORY.md` unconditionally (no "if your harness has not loaded it"); with the dream on it already runs `memory.py show` unconditionally | No. Re-run to replace the line |
+| A6 | `memory_promote.py`, `memory_lint.py` | **Off-limits share.** The promotion log gives the off-limits share of the day's source lines and adds a `[!WARNING]` from `promote.redaction_warn_share` (default `0.25`, from 20 lines up). `memory_lint.py` prints `WARN off_limits` for the newest night. The existing `N off-limits, M secret line(s)` text is unchanged | No |
+| A7 | `memory_promote.py` | **Journal sources.** `promote.journal_glob` takes a list of globs, read in list order, so the day file can come first. The log lists every journal file with its size, prints `truncated: N files dropped` (with the dropped and cut files and sources) when `max_source_chars` cuts, and names a `<date>.md` that no glob matched (a glob such as `JOURNAL/{date}-*.md` skips it). `memory_lint.py` prints `WARN source budget` when files were dropped | No. A string glob reads as before |
+| A8 | `install_memory.py` | **Full spec set.** Every apply, fresh or update, copies all 14 documents and examples into `Memory/Spec/` (adds `CLAUDE.md.fragment.md`, `rules-example.md`, the config, smoke and schedule examples) and logs the files an update added. `verify` adds a `spec set` row. `memory_lint.py` prints `WARN spec copy` when `Memory/Spec/` lacks `CHANGELOG.md`, `SPEC-README.md` or `ARCHITECTURE.md` | No |
+| A9 | `install_memory.py` | After it installs PyYAML with `pip --user`, `apply` adds the user site folder to `sys.path`. Before, a machine without PyYAML crashed in `cue_write()` with `No module named 'yaml'` (found by the new Maestro-stub tests; the earlier tests all ran `--no-maestro`) | No |
+| A10 | `rules-example.md` | Journal rule: scheduled jobs journal only on a change or a failure | No |
+| A11 | `ARCHITECTURE.md`, `SPEC-README.md`, `memory.py` | **Recall has no search fallback**, and the docs now say so: `memory.py recall` reads the L5 store only and never calls qmd; the agent widens to search, as the instruction block's recall order says. "The agent never has to pick a backend" and "widen to T2" had read as an automatic fallback | No (docs) |
+| A12 | `README.md`, `SPEC-README.md`, `Agent-Prompt.md`, `1_PLAN.md`, `3_SUMMARY.md` | New sections "Agent reached over SSH", "Journal files and the source budget", "Tuning `off_limits`", the Codex wake-up paragraph, the harness row, the update note on the spec set, and the SSH owner step in the plan and the summary. The timeline paragraph moved below the config table it had split | No (docs) |
+
+### New tests
+
+`test_memory_jobs.py` grows from 53 to 59: the unmatched day file and list-order globs, the truncation report
+(checked against the files that really reached the model), a high and a low off-limits share, the empty-timeline
+warning after 3 nights (and not after 2, or with the threshold at 4), and the spec copy warning.
+`test_install_memory.py` grows from 9 to 13: the Codex wake line, the spec set on update, an agent reached over SSH
+(stub `maestro-cli`: no `update-agent` call, journal-only sources, owner step, the update that drops `timeline`,
+`--ssh-agent-id none`), and a local agent with an empty timeline (`WARN`, still `VERIFIED`). Mutation checks: turning
+off each of A1, A3, A4, A5, A6, A7 (unmatched file, list order, dropped count) and A8 fails its test.
+
+### Breaking
+
+None. Re-run the installer (update mode) to get the new tools, the full spec set, the Codex wake line and, on an
+SSH host, the journal-only sources and the owner step. By hand: copy `install_memory.py`, `memory_promote.py`,
+`memory_lint.py`, `memory.py`, `rules-example.md` and both test files, and the whole spec set to `Memory/Spec/`.
+Then set `spec_version: "2026-12-08"` after `test_memory_jobs.py` (59), `test_memory.py` (12) and
+`test_install_memory.py` (13) pass.
+
 ## 2026-11-11.3
 
 One installer fix from the re-review of the same pull request.

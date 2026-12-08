@@ -29,5 +29,6 @@
 
       Read `MEMORY_PLAN.md`. If it says **BLOCKED**, write `<!-- maestro:halt: <the blocker> -->` into this
       document and stop. Otherwise check the plan makes sense for this agent (owner name, vault path, layers,
-      schedule times). If a value is wrong, run the command again with the corrected flag. Note in this task
-      what the plan will do, in one or two lines.
+      schedule times). If it has an **Agent reached over SSH** section, check the agent id it names is the one the
+      owner chats with; if not, run the command again with `--ssh-agent-id <id>` (or `none`). If a value is wrong,
+      run the command again with the corrected flag. Note in this task what the plan will do, in one or two lines.
