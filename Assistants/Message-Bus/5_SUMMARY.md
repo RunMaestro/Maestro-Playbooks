@@ -27,6 +27,11 @@ This is the last document; the playbook does not loop.
       `BUS_VERIFY.md`.** Reconcile into one story. Where plan and log disagree,
       the log wins — it records what happened.
 
+      Compare the Config echo in `BUS_DETECT.md` with the values in the agent
+      prompt. If they differ, these records are from a run with other
+      settings: do not arm, and say in the summary which values changed and
+      that the playbook must run again with the current ones.
+
 ### Task 2: Arm, or explain why not
 
 - [ ] **Apply the arming rule, exactly**:

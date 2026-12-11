@@ -22,6 +22,14 @@ two choices that can misfire on a real person's message threads.
       authoritative. If it says `BLOCKED`, document 1 already halted; if you are
       reading a `BLOCKED` summary here, stop and say so rather than proceeding.
 
+- [ ] **Confirm the detection report belongs to this run.** Read the agent
+      prompt and compare each configured value with the **Config echo** in
+      `BUS_DETECT.md`. A `READY` summary is not enough: working files outlive a
+      run, and a report written under other settings plans the wrong install.
+      If any value differs, or the echo is missing, do not plan from it. Re-run
+      the detection in `1_DETECT.md` against the current values first, then
+      continue. Copy the current values into the plan as its own Config echo.
+
 ### Task 2: Plan the Cue opt-in
 
 - [ ] **Decide how to handle `encoreFeatures.maestroCue`**:
@@ -149,8 +157,10 @@ two choices that can misfire on a real person's message threads.
 
       Prefer creating the subscription through `maestro-cli` if a create/import
       verb exists on this build (check `maestro-cli cue --help`). Fall back to
-      editing `{{AGENT_PATH}}/.maestro/cue.yaml` directly, appending under the
-      existing subscription list and preserving everything already there.
+      editing `{{AGENT_PATH}}/.maestro/cue.yaml` directly: the block is one item
+      in the list under the file's top-level `subscriptions:` key (created if
+      the file or the key does not exist yet), and everything already there is
+      preserved.
 
 ### Task 9: Write the plan
 

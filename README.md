@@ -18,6 +18,7 @@ One-shot setup workflows that install personal-AI frameworks into a fresh agent.
 | `Assistants/Message-Bus/` | Put your agent on the other end of your iMessage threads via a Cue-scheduled scanner (macOS) | All 5 documents completed (no loop) |
 | `Assistants/Voice-Journal/` | Append Apple's on-device Voice Memos transcripts to a daily markdown journal (macOS) | All 5 documents completed (no loop) |
 | `Assistants/Agent-Memory/` | Give an agent a self-maintaining long-term memory: per-turn journal capture via the nudge message, a fact store, qmd search, nightly promotion and lint, a weekly smoke test, scheduled with Cue | All 6 documents completed (no loop) |
+| `Assistants/Pedsidian/` | Turn an Obsidian vault into a life operating system with a resident agent: life-domain folders, an agent journal and reminders, and optional DataviewJS dashboards, plugins, scripts, and local semantic search (beta) | All 6 documents completed (no loop) |
 
 ### Development Playbooks
 

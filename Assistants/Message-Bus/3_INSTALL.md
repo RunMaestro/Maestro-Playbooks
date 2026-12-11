@@ -25,6 +25,12 @@ Arming is document 5's job, and only after document 4 has produced evidence.
       If a resolved path no longer exists, stop and say so rather than
       substituting a guess.
 
+      Before you run anything, compare the plan's Config echo with the values
+      in the agent prompt. If any value differs, the plan is from an earlier
+      run with other settings. Record the mismatch in the install log, rewrite
+      the plan by following `2_PLAN.md` with the current values, and install
+      from the new plan. Never install a stale plan.
+
 ### Task 2: Install `imsg`
 
 - [ ] **Install the decoder if the plan calls for it**:
@@ -138,10 +144,29 @@ Arming is document 5's job, and only after document 4 has produced evidence.
       maestro-cli cue --help
       ```
 
-      If one exists, use it. Otherwise append the block to
-      `{{AGENT_PATH}}/.maestro/cue.yaml` by hand — **read the file first, append
-      to the existing subscription list, preserve everything already there.**
-      Never write that file from scratch; it may hold the user's other pipelines.
+      If one exists, use it. Otherwise edit `{{AGENT_PATH}}/.maestro/cue.yaml`
+      by hand. Maestro reads subscriptions only from a top-level
+      `subscriptions:` key, so the block is one item in that list, indented
+      two spaces under it:
+
+      ```yaml
+      subscriptions:
+        - name: maestro-message-bus
+          event: time.heartbeat
+          # ... the rest of the block from the plan, indented to match
+      ```
+
+      - **The file does not exist:** create `{{AGENT_PATH}}/.maestro/` and
+        write the file with the `subscriptions:` key and this one item.
+      - **The file exists and has `subscriptions:`:** read it first, append
+        the item to that list, and preserve everything already there.
+      - **The file exists without `subscriptions:`:** read it first, keep every
+        other top-level key, and add the `subscriptions:` key with this item.
+        If the file is a bare list of items, move them under a new
+        `subscriptions:` key and append this one.
+
+      Never write that file over the top of content you have not read; it may
+      hold the user's other pipelines.
 
 - [ ] **Replace, do not duplicate**: if detection found an existing message-bus
       subscription, remove it as part of this edit. Two heartbeats scanning the
@@ -153,6 +178,15 @@ Arming is document 5's job, and only after document 4 has produced evidence.
       maestro-cli cue list --json | head -60
       grep -n -A6 "maestro-message-bus" "{{AGENT_PATH}}/.maestro/cue.yaml"
       ```
+
+      Also confirm the file has the key Maestro reads, and that it parses:
+
+      ```bash
+      grep -n "^subscriptions:" "{{AGENT_PATH}}/.maestro/cue.yaml" || echo "MISSING subscriptions: key"
+      ```
+
+      If the key is missing, or `cue list` does not show the subscription, the
+      file is not valid Cue config. Fix it as above before you continue.
 
       The subscription must be present and `enabled: false`. If it is enabled,
       disable it now — arming before verification is the one thing this document

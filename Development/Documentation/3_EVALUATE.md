@@ -74,7 +74,7 @@ Create/update `{{AUTORUN_FOLDER}}/LOOP_{{LOOP_NUMBER}}_PLAN.md` with:
 - **Won't Do:** [count]
 
 ## Current Coverage: [XX.X%]
-## Target Coverage: `[COVERAGE_TARGET]`
+## Target Coverage: `[COVERAGE_TARGET]%`
 ## Estimated Post-Loop Coverage: [XX.X%]
 
 ---

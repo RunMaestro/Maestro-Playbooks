@@ -204,6 +204,10 @@ Each is probed here with evidence, not assumption.
         subscriptions, and whether this is an update.
       - **Toolchain**: `imsg`, `brew`.
       - **Identity**: resolved handler agent id, and the agent's real `cwd`.
-      - **Config echo**: marker, sender scope, poll interval, install dir.
+      - **Config echo**: every configured value exactly as this run read it
+        from the agent prompt, one per line: `HANDLER_AGENT_ID`,
+        `TRIGGER_MARKER`, `ALLOWED_SENDERS`, `ARM_ON_INSTALL`, `POLL_MINUTES`,
+        `WORK_DIR`, and `INSTALL_DIR`. Later documents compare against this
+        block to tell this run's records from an earlier run's.
       - A one-line **DETECT SUMMARY**:
         `READY | READY-CUE-DISABLED | READY-NEEDS-IMSG | BLOCKED — <reason>`

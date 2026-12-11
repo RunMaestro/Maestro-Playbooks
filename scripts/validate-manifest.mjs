@@ -19,6 +19,19 @@ const BUILT_INS = new Set(
 	)
 );
 const INPUT_TYPES = new Set(['text', 'textarea', 'url', 'path', 'number', 'boolean', 'select', 'multiselect']);
+const INTERACTIONS = new Set(['form', 'guided']);
+const SCOPES = new Set(['machine', 'repo']);
+const PARAM_NAME = /^[A-Z][A-Z0-9_]{1,63}$/;
+// Each parameter type and the launch input types that write a compatible value.
+const PARAM_TYPES = {
+	string: ['text', 'textarea', 'path', 'select', 'boolean'],
+	url: ['url'],
+	number: ['number'],
+	'multi-enum': ['multiselect'],
+};
+// `[NAME]` in prose: not an image (`![`), not link text (`[X](`, `[X][`), not a
+// link reference definition (`[X]:`).
+const BRACKET_NAME = /(?<![[!])\[([A-Z][A-Z0-9_]{1,63})\](?![([:])/g;
 const PLATFORMS = new Set(['darwin', 'linux', 'win32']);
 const REQUIRED_FIELDS = ['id', 'title', 'description', 'category', 'author', 'lastUpdated', 'path', 'documents'];
 const HARDCODED_CLI = /node\s+"\/Applications\/Maestro\.app\/Contents\/Resources\/maestro-cli\.js"/;
@@ -47,6 +60,64 @@ function serializeDefault(input) {
 	}
 	if (input.type === 'number') return `${value}${input.unit ?? ''}`;
 	return String(value).replace(/\s*\n\s*/g, ' ');
+}
+
+/** Markdown with fenced code blocks and inline code removed. Code holds sample
+ * output (`[XX]`, `[EXECUTED]`, `[YYYY]`) that only looks like a parameter. */
+function proseOnly(text) {
+	let fenced = false;
+	const kept = [];
+	for (const line of text.split('\n')) {
+		if (/^\s*(```|~~~)/.test(line)) {
+			fenced = !fenced;
+			continue;
+		}
+		if (!fenced) kept.push(line.replace(/`[^`]*`/g, ''));
+	}
+	return kept.join('\n');
+}
+
+function validateParameters(p, docTexts, promptText) {
+	const id = p.id;
+	if (!Array.isArray(p.parameters)) {
+		err(id, 'parameters must be a list');
+		return;
+	}
+	const allText = [...docTexts, promptText].join('\n');
+	const seen = new Map();
+	for (const param of p.parameters) {
+		const where = `${id} parameter ${param?.name ?? '?'}`;
+		if (typeof param !== 'object' || param === null || !PARAM_NAME.test(param.name ?? '')) {
+			errors.push(`${where}: name must match ${PARAM_NAME.source}`);
+			continue;
+		}
+		if (seen.has(param.name)) errors.push(`${where}: duplicate name`);
+		seen.set(param.name, param);
+		if (BUILT_INS.has(param.name) || param.name.startsWith('CUE_')) errors.push(`${where}: collides with a built-in template variable`);
+		// The prose CONFIGURE form in the prompt owns defaults and help text.
+		for (const key of ['default', 'help']) {
+			if (key in param) errors.push(`${where}: must not carry "${key}"; the prompt's CONFIGURE form owns it`);
+		}
+		if (!Object.hasOwn(PARAM_TYPES, param.type)) {
+			errors.push(`${where}: type must be one of ${Object.keys(PARAM_TYPES).join(', ')}`);
+		} else if (param.type === 'multi-enum') {
+			if (!Array.isArray(param.options) || param.options.length === 0) errors.push(`${where}: multi-enum needs a non-empty options list`);
+		} else if (param.type === 'number') {
+			for (const key of ['min', 'max']) {
+				if (param[key] !== undefined && typeof param[key] !== 'number') errors.push(`${where}: ${key} must be a number`);
+			}
+			if (typeof param.min === 'number' && typeof param.max === 'number' && param.min > param.max) errors.push(`${where}: min is above max`);
+		}
+		if (!allText.includes(`[${param.name}]`)) errors.push(`${where}: [${param.name}] never appears in the documents or the prompt`);
+	}
+	// A name in both lists must ask for and write the same kind of value.
+	for (const input of Array.isArray(p.launch?.inputs) ? p.launch.inputs : []) {
+		const param = seen.get(input?.name);
+		const compatible = PARAM_TYPES[param?.type];
+		if (compatible && INPUT_TYPES.has(input.type) && !compatible.includes(input.type)) {
+			err(id, `${input.name} is parameter type "${param.type}" but launch input type "${input.type}"`);
+		}
+	}
 }
 
 function taskDocs(dir) {
@@ -188,14 +259,29 @@ for (const p of manifest.playbooks) {
 	for (const field of REQUIRED_FIELDS) if (p[field] === undefined || p[field] === '') err(id, `missing ${field}`);
 	if (ids.has(id)) err(id, 'duplicate id');
 	ids.add(id);
+	if (p.interaction !== undefined && !INTERACTIONS.has(p.interaction)) err(id, `interaction must be "form" or "guided", not ${JSON.stringify(p.interaction)}`);
+	if (p.scope !== undefined && !SCOPES.has(p.scope)) err(id, `scope must be "machine" or "repo", not ${JSON.stringify(p.scope)}`);
 	const dir = path.join(root, p.path ?? '');
 	if (!fs.existsSync(dir)) {
 		err(id, `path ${p.path} does not exist`);
 		continue;
 	}
-	for (const doc of p.documents ?? []) {
-		const name = doc.filename.endsWith('.md') ? doc.filename : `${doc.filename}.md`;
-		if (!fs.existsSync(path.join(dir, name))) err(id, `document ${name} not found in ${p.path}`);
+	if (p.documents !== undefined && !Array.isArray(p.documents)) err(id, 'documents must be a list');
+	const docNames = [];
+	for (const doc of Array.isArray(p.documents) ? p.documents : []) {
+		const filename = doc?.filename;
+		if (typeof filename !== 'string' || !filename) {
+			err(id, 'every document needs a filename');
+			continue;
+		}
+		if (filename.endsWith('.md')) err(id, `document filename ${filename} must not include the .md extension`);
+		docNames.push(filename);
+		if (!fs.existsSync(path.join(dir, `${filename}.md`))) err(id, `document ${filename}.md not found in ${p.path}`);
+	}
+	if (p.report !== undefined) {
+		if (typeof p.report !== 'string' || !p.report) err(id, 'report must be a document filename');
+		else if (!fs.existsSync(path.join(dir, `${p.report}.md`))) err(id, `report ${p.report}.md not found in ${p.path}`);
+		else if (!docNames.includes(p.report)) warn(id, `report ${p.report} is not one of the playbook's documents`);
 	}
 	// Maestro copies only the files listed in `assets`, so an unlisted file never
 	// reaches the user and a listed but missing one fails its download.
@@ -204,7 +290,7 @@ for (const p of manifest.playbooks) {
 		? fs.readdirSync(assetsDir).filter((f) => !f.startsWith('.') && fs.statSync(path.join(assetsDir, f)).isFile())
 		: [];
 	const listed = p.assets ?? [];
-	if (!Array.isArray(listed)) err(id, 'assets must be a list of file names');
+	if (!Array.isArray(listed) || !listed.every((f) => typeof f === 'string')) err(id, 'assets must be a list of file names');
 	else {
 		for (const f of onDisk) if (!listed.includes(f)) err(id, `assets/${f} exists but is not listed in assets`);
 		for (const f of listed) if (!onDisk.includes(f)) err(id, `assets lists ${f}, which is not in ${p.path}/assets`);
@@ -219,6 +305,21 @@ for (const p of manifest.playbooks) {
 		err(id, 'manifest prompt does not match Agent-Prompt.md');
 	}
 	if (p.launch !== undefined) validateLaunch(p, p.launch, docTexts);
+	if (p.parameters !== undefined) validateParameters(p, docTexts, p.prompt ?? '');
+	// A `[NAME]` placeholder the documents use must be configurable in the prompt.
+	const configured = configureLines(p.prompt);
+	const unconfigured = new Map();
+	docs.forEach((f, i) => {
+		for (const match of proseOnly(docTexts[i]).matchAll(BRACKET_NAME)) {
+			const name = match[1];
+			if (configured.has(name) || BUILT_INS.has(name)) continue;
+			if (!unconfigured.has(name)) unconfigured.set(name, new Set());
+			unconfigured.get(name).add(f);
+		}
+	});
+	for (const [name, files] of unconfigured) {
+		err(id, `${[...files].join(', ')} uses [${name}], but the prompt has no **${name}:** configuration line`);
+	}
 }
 
 for (const w of warnings) console.log(`warning  ${w}`);
