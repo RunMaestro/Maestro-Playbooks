@@ -16,7 +16,7 @@ markdown file you can read and edit.
 | **Needs** | Python 3.10+, Maestro Cue (Encore, turned on if off), a headless model CLI (`claude` or `codex`) for promotion and the smoke judge, Node for search |
 | **Installs** | PyYAML, and qmd if search is on |
 | **Writes** | `<vault>/<agent folder>/` (Tools, Memory, Journal, Rules), a marked block in `CLAUDE.md` or `AGENTS.md`, `.claude/rules`, `.maestro/cue.yaml`, the agent's nudge and new-session message |
-| **Harnesses** | Claude Code (every layer). Codex and others: every layer except the dream, which needs a transcript converter |
+| **Harnesses** | Claude Code (every layer). Codex and others: every layer except the dream, which needs a transcript converter. Codex has no `MEMORY.md` autoload and no SessionStart hook, so its wake-up line reads `MEMORY.md` (and the hot digest, with the dream on) unconditionally |
 
 ## The layers
 
@@ -40,6 +40,21 @@ agent has:
 
 The **new-session message** makes the agent read its index and recent journal at wake-up. Both settings keep
 whatever text you already had; the memory line is appended.
+
+## Agent reached over SSH
+
+When Maestro runs the agent on another host over SSH, the Maestro you chat from adds the nudge and new-session
+message and keeps the turn history; the host gets only the finished prompt. The installer runs on the host, so it
+detects this (`SSH_CONNECTION` plus the caller's `MAESTRO_CALLER_AGENT_ID`, unknown to the host's Maestro) and then:
+
+- does **not** write the memory lines into any agent of the host's Maestro. They go to `MEMORY_MANUAL_STEPS.md`,
+  and `MEMORY_VERIFY.md` lists one owner step: paste them into the agent's settings in the Maestro you chat from;
+- turns the **timeline** source off, because the host cannot read that history. On an update it removes the source
+  from an older install, which read the host's own agent and got 0 chars every night;
+- still schedules the jobs in the host's Maestro Cue when the host has an agent in the vault.
+
+Correct the detection with `--ssh-agent-id <id>`, or turn it off with `--ssh-agent-id none`. On any install,
+`memory_lint.py` warns after 3 nights of an empty timeline.
 
 ## Safety model
 
@@ -83,7 +98,7 @@ the instruction file and both agent messages, and never duplicates a schedule. I
 | `WEEKLY_SLOT` | `sun 09:45` | Smoke test and instructions audit |
 | `REVIEW_DAYS` | `7` | Days of dry-run before promotion may write |
 | `REQUIRE_REVIEW` | `no` | `yes`: stay in dry-run until you mark the proposals reviewed |
-| `OFF_LIMITS` | `none` | Regex of topics never promoted |
+| `OFF_LIMITS` | `none` | Regex of topics never promoted. Use personal-data phrases, not words your work uses daily: a domain word such as `client` or `email` redacts most of the journal. Each promotion log shows the share it redacted |
 | `ENABLE_DREAM` | `auto` | L5 on for Claude Code, off elsewhere |
 | `SEARCH` | `qmd` | `qmd` or `none` |
 | `UPDATE_AGENT_MESSAGES` | `yes` | Append the memory lines to the nudge and new-session message |
@@ -125,7 +140,8 @@ the instruction file and both agent messages, and never duplicates a schedule. I
 
 Re-run the playbook. Detection reads `spec_version` from `Memory/config.json` and switches to update mode:
 configs keep your values, edited tools are left with a `.new` copy, subscriptions are replaced by name, and the
-version is stamped only after verification passes. `Memory/Spec/CHANGELOG.md` lists the breaking changes.
+version is stamped only after verification passes. Every update copies the full spec set into `Memory/Spec/`, so
+`Memory/Spec/CHANGELOG.md` is there to list the breaking changes, even for an install made before it existed.
 
 ## Origin
 

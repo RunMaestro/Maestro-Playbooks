@@ -63,7 +63,9 @@ schedules that run them, and the agent settings that make the agent use them.
 **REQUIRE_REVIEW:** `no`
 
 <!-- CONFIGURE: A regular expression of topics that must never be promoted into memory (matching lines are
-     redacted before the model call). `none` for no extra topics. Credentials are always redacted. -->
+     redacted before the model call). `none` for no extra topics. Credentials are always redacted. Name
+     personal-data phrases, not words your work uses every day: a domain word such as client or email redacts
+     most of the journal. Each promotion log shows the share it redacted. -->
 **OFF_LIMITS:** `none`
 
 <!-- Examples: none, \b(old-employer|side-project)\b, \b(lawsuit|medical)\b -->

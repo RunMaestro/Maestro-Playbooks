@@ -1,6 +1,6 @@
 # Multi-Layer Agent Memory: Architecture
 
-Spec version: 2026-11-11.3
+Spec version: 2026-12-08
 
 A memory system for a long-lived Claude Code agent that works inside a markdown notes vault (Obsidian or any
 folder of `.md` files). It has seven layers. Each layer has one job, one store, and its own off switch.
@@ -295,21 +295,25 @@ job). Build it last for interactive sessions, where the agent can read the index
 
 ## 4. Recall
 
-Three tiers. The agent never has to pick a backend per question.
+Three tiers, asked in one fixed order, so the agent never has to choose a backend per question. The agent walks
+the order; no tool falls through to the next tier for it.
 
 | Tier | Surface | Cost | Answers |
 |---|---|---|---|
-| T0 | `MEMORY.md` + `HOT.md`, already in context | Free | Rules, top preferences, active projects. Most turns stop here |
+| T0 | `MEMORY.md` + `HOT.md`, already in context (Claude Code loads `MEMORY.md`; on Codex the wake-up line reads both) | Free | Rules, top preferences, active projects. Most turns stop here |
 | T1 | `memory.py recall "<q>"`, then index pointers into L2 | One local call | Anything about the owner, the agent, past decisions, "have I done this before" |
 | T2 | L4 search over content collections | One local call | Articles, transcripts, research. Memory state does not matter |
 
 T1 scoring in `memory.py`: idf-weighted lexical match (0.72) + subject adjacency when the question names a known
 subject (0.22) + R as a tie-breaker (0.06). The two strongest hits pull in their linked neighbours one hop out.
 
-**When T1 comes back thin, widen to T2.** A routing mistake should cost latency, never the answer.
+**When T1 comes back thin, widen to T2.** A routing mistake should cost latency, never the answer. The agent does
+the widening, as the instruction block's recall order tells it: `memory.py recall` searches only the L5 store, never
+calls qmd or any other search, and an empty result is `[]`. There is no automatic fallback.
 
-**The abstain contract.** No hit means "say you do not remember; never guess." `recall_line()` puts that sentence
-into the prompt. Confident wrong negatives and confident inventions are the costliest failures a memory has.
+**The abstain contract.** No hit in any tier means "say you do not remember; never guess." `recall_line()`, a helper
+for a host that injects T1 alone into a prompt, puts that sentence there; with search available the agent searches
+before it abstains. Confident wrong negatives and confident inventions are the costliest failures a memory has.
 
 ## 5. Promotion Paths
 
@@ -349,7 +353,8 @@ flowchart LR
 ## 7. Known Gaps
 
 - T1 recall is lexical. A paraphrase that shares no word with the memory misses: "what does Alex drink" does not
-  find "Alex prefers tea over coffee". This is why a thin T1 result must widen to T2 semantic search.
+  find "Alex prefers tea over coffee". This is why a thin T1 result must widen to T2 semantic search, and the
+  agent must do it: `memory.py recall` has no search fallback.
 - L5 (the dream) runs over its own store. The promotion job covers the main L2 store instead, with no decay: the
   byte budget, enforced by the index check and the weekly audit, is the only pressure on L2 today.
 - `MEMORY.md` is still maintained by the agent and the audit, not compiled from a policy.

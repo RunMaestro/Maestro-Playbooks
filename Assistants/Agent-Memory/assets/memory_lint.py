@@ -18,6 +18,13 @@ Checks :
                  older. Never changes the exit code; an unreachable network, a missing `gh`
                  or an unset `lint.spec_gist` logs `drift check skipped (...)`.
                  `lint.drift_check: false` turns it off (default on).
+  sources        (spec 2026-12-08) from memory_promote.py's per-night statistics:
+                 `WARN timeline source` after `lint.timeline_empty_nights` (default 3) nights
+                 of 0 chars, `WARN off_limits` when the newest night redacted at least
+                 `promote.redaction_warn_share` (default 0.25) of its lines, `WARN source
+                 budget` when whole journal files were dropped, and `WARN spec copy` when
+                 Memory/Spec lacks CHANGELOG.md or another file the upgrade steps need.
+                 None of them changes the exit code.
 
 Writes `Agent/Memory/🎛️ Memory Health.md` (overwritten each run) and prints a
 one-line summary. Exit 0 always unless --strict (exit 1 on any dead reference,
@@ -182,6 +189,62 @@ def drift_check(cfg: dict) -> str:
     return f"spec {local} is current (live {live})"
 
 
+NIGHTS_FILE = ms.STATE / "promote_nights.json"      # written by memory_promote.py each run
+SPEC_REQUIRED = ("ARCHITECTURE.md", "CHANGELOG.md", "SPEC-README.md")
+
+
+def source_warnings(cfg: dict) -> tuple[list[str], str]:
+    """(WARN lines, one-line summary of the last promotion night) from memory_promote.py's per-night statistics
+    (spec 2026-12-08). Never raises; no statistics yet means no warnings.
+
+    - timeline: 0 chars on each of the last `lint.timeline_empty_nights` nights it was read (default 3). Typical
+      cause: MAESTRO_AGENT_ID names an agent with no human turns, such as this host's own agent when the human
+      chats from another machine's Maestro over SSH.
+    - off_limits: the newest night redacted at least `promote.redaction_warn_share` (default 0.25) of its source
+      lines, counted from 20 lines up. Typical cause: domain words in the regex."""
+    try:
+        nights = json.loads(NIGHTS_FILE.read_text())
+        assert isinstance(nights, dict)
+    except Exception:
+        return [], "no promotion statistics yet"
+    warns, days = [], sorted(nights)
+    if not days:
+        return [], "no promotion statistics yet"
+    n = int((cfg.get("lint") or {}).get("timeline_empty_nights", 3))
+    read = [d for d in days if "timeline" in ((nights[d] or {}).get("sizes") or {})]
+    last = read[-n:] if n > 0 else []
+    if last and len(last) >= n and all(nights[d]["sizes"]["timeline"] == 0 for d in last):
+        aid = nights[last[-1]].get("agent") or "unset"
+        warns.append(f"WARN timeline source: 0 chars on each of the last {n} nights ({last[0]} to {last[-1]}) for "
+                     f"agent {aid}. If the human chats with this agent from another machine's Maestro over SSH, this "
+                     f"agent id has no human turns: see README, Agent reached over SSH")
+    d = days[-1]
+    x = nights[d] or {}
+    lines, off = int(x.get("lines") or 0), int(x.get("off_limits") or 0)
+    share_at = float((cfg.get("promote") or {}).get("redaction_warn_share", 0.25))
+    if lines >= 20 and off / lines >= share_at:
+        warns.append(f"WARN off_limits: {d} redacted {off:,} of {lines:,} source lines ({off / lines:.0%}). Narrow "
+                     f"promote.off_limits to personal-data phrases, not words your work uses every day")
+    if x.get("files_dropped"):
+        warns.append(f"WARN source budget: {d} dropped {x['files_dropped']} journal file(s); see that day's "
+                     f"promotion log")
+    sizes = ", ".join(f"{k} {v:,}" for k, v in (x.get("sizes") or {}).items()) or "none"
+    skipped = f"; skipped {', '.join(x['skipped'])}" if x.get("skipped") else ""
+    return warns, f"{d}: {sizes} chars{skipped}; off-limits {off:,}/{lines:,} lines"
+
+
+def spec_copy_check() -> str | None:
+    """A WARN line when the installed spec copy lacks a file the upgrade steps point at (spec 2026-12-08)."""
+    spec = ms.MEMDIR / "Spec"
+    if not spec.is_dir():
+        return None
+    missing = [f for f in SPEC_REQUIRED if not (spec / f).exists()]
+    if missing:
+        return (f"WARN spec copy: {spec} lacks {', '.join(missing)}; re-run install_memory.py (update mode) to "
+                f"copy the full spec set")
+    return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-write", action="store_true")
@@ -269,6 +332,11 @@ def main() -> int:
     print(f"memory_lint: {summary}")
     drift = drift_check(cfg)
     print(drift if drift.startswith("WARN") else f"memory_lint: {drift}")
+    warns, last_night = source_warnings(cfg)
+    sc = spec_copy_check()
+    warns += [sc] if sc else []
+    for w in warns:
+        print(w)
 
     if write:
         L = [f"Summary:: {summary}", "",
@@ -285,7 +353,10 @@ def main() -> int:
              f"| Decision records | {len(decisions)} ({len(waiting)} waiting, {len(manual)} manual) |",
              f"| Last promotion log | {last_promo} |",
              f"| Smoke test | {smoke_line} |",
-             f"| Spec version | {cfg.get('spec_version') or 'unset'}: {drift} |", ""]
+             f"| Spec version | {cfg.get('spec_version') or 'unset'}: {drift} |",
+             f"| Last promotion sources | {last_night} |", ""]
+        if warns:
+            L += ["## Warnings", ""] + [f"- {w.replace('WARN ', '', 1)}" for w in warns] + [""]
         if fired_now:
             L += ["## Reopened Decisions", ""] + [f"- [[{m.slug}]] `{c}` fired {today}" for m, c in fired_now] + [""]
         if dead_refs:

@@ -53,18 +53,24 @@ agent's nudge, new-session message, or instructions.
 - **The review gate.** Promotion only proposes until the gate date the log
   names, `[REVIEW_DAYS]` days after the first install. Until then it writes
   proposals and changes no stored fact.
-- **Challenges.** Every `FAIL` row in `MEMORY_VERIFY.md`, an owner step it
-  lists, and a layer the plan turned off for a missing tool (no model CLI, no
-  Node). Use `critical` only for a step that failed.
+- **Challenges.** Every `FAIL` and `WARN` row in `MEMORY_VERIFY.md`, each owner
+  step it lists, and a layer the plan turned off for a missing tool (no model
+  CLI, no Node). A `WARN` row does not fail the install. If `MEMORY_PLAN.md` has
+  an **Agent reached over SSH** section, say that the memory lines still have to
+  go into the agent's settings in the Maestro the owner chats from. Use
+  `critical` only for a step that failed.
 
 ## How to use it
 
 Write this section as a first-week guide. Cover, in order, and skip a step
 whose layer is off:
 
-1. **Do the owner step**, if `MEMORY_VERIFY.md` lists one: paste that command,
-   exactly as printed, into this agent's chat. It is the one write outside the
-   vault, so the installer leaves it to the owner.
+1. **Do the owner steps**, if `MEMORY_VERIFY.md` lists any. A command: paste
+   it, exactly as printed, into this agent's chat; it is a write outside the
+   vault, so the installer leaves it to the owner. The SSH step: append the two
+   lines from `MEMORY_MANUAL_STEPS.md` to this agent's nudge and new-session
+   message in the Maestro the owner chats from. Until then nothing reminds the
+   agent to journal.
 2. **Just work.** Capture runs on every turn through the nudge message; there
    is nothing to start. If the nudge was not updated, say what the agent's
    instructions now ask instead. Each turn where something happened adds to today's
